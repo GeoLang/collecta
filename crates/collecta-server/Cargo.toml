@@ -14,13 +14,13 @@ axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
-sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"] }
 platform-auth = { git = "https://github.com/GeoLang/platform-crates.git", branch = "master" }
 # aws_lc_rs, not rust_crypto: rust_crypto pulls rsa 0.9 (RUSTSEC-2023-0071)
 jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs"] }
 argon2 = { version = "0.5", features = ["std"] }
 # openrosa: xml read/write, basic-auth decode, protocol-mandated form hash.
-# quick-xml and base64 versions match what calamine/jsonwebtoken already lock.
+# base64 version matches what jsonwebtoken already locks.
 quick-xml = "0.41"
 base64 = "0.22"
 md-5 = "0.11"
@@ -34,4 +34,4 @@ reqwest = { version = "0.13", default-features = false, features = [
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
-rust_xlsxwriter = "0.96"
+rust_xlsxwriter = "0.105"
