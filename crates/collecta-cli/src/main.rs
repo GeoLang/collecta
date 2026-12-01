@@ -14,8 +14,9 @@ mod push;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use chrono::Utc;
+use collecta_core::rfc3339::to_string_with_utc_offset;
 use collecta_core::{Submission, SyncQueue, SyncStatus};
+use jiff::Timestamp;
 
 /// Boxed so each command can return whichever io, json or http error it hit.
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -109,9 +110,12 @@ fn status(queue_path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     for item in queue.items() {
-        let mut details = vec![format!("queued {}", item.queued_at.to_rfc3339())];
+        let mut details = vec![format!(
+            "queued {}",
+            to_string_with_utc_offset(item.queued_at)
+        )];
         if item.retry_count > 0 {
             details.push(format!("attempts {}", item.retry_count));
         }
@@ -122,7 +126,7 @@ fn status(queue_path: &Path) -> Result<()> {
             details.push(if next_attempt <= now {
                 "retry due now".to_string()
             } else {
-                format!("retry due {}", next_attempt.to_rfc3339())
+                format!("retry due {}", to_string_with_utc_offset(next_attempt))
             });
         }
         if let Some(error) = &item.last_error {

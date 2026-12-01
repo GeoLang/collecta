@@ -3,7 +3,7 @@
 //! Submissions are stored locally and synced to the server when connectivity
 //! is available. Failed syncs are retried with exponential backoff.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -29,9 +29,11 @@ pub struct QueueItem {
     /// Number of failed attempts.
     pub retry_count: u32,
     /// When the item was queued.
-    pub queued_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::rfc3339::serialize")]
+    pub queued_at: Timestamp,
     /// When the last sync attempt was made.
-    pub last_attempt: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::rfc3339::serialize_optional")]
+    pub last_attempt: Option<Timestamp>,
     /// Error message from last failed attempt.
     pub last_error: Option<String>,
 }
@@ -74,7 +76,7 @@ impl SyncQueue {
             submission,
             status: SyncStatus::Pending,
             retry_count: 0,
-            queued_at: Utc::now(),
+            queued_at: Timestamp::now(),
             last_attempt: None,
             last_error: None,
         });
@@ -95,7 +97,7 @@ impl SyncQueue {
     pub fn mark_synced(&mut self, submission_id: Uuid) {
         if let Some(item) = self.find_mut(submission_id) {
             item.status = SyncStatus::Synced;
-            item.last_attempt = Some(Utc::now());
+            item.last_attempt = Some(Timestamp::now());
         }
     }
 
@@ -104,7 +106,7 @@ impl SyncQueue {
         let max_retries = self.max_retries;
         if let Some(item) = self.find_mut(submission_id) {
             item.retry_count += 1;
-            item.last_attempt = Some(Utc::now());
+            item.last_attempt = Some(Timestamp::now());
             item.last_error = Some(error);
 
             if item.retry_count >= max_retries {
@@ -122,7 +124,7 @@ impl SyncQueue {
 
     /// Items due for a push attempt at `now`: everything pending, minus the
     /// failed items still inside their backoff window.
-    pub fn due(&self, now: DateTime<Utc>) -> Vec<&QueueItem> {
+    pub fn due(&self, now: Timestamp) -> Vec<&QueueItem> {
         self.pending()
             .into_iter()
             .filter(|item| self.next_attempt_at(item).is_none_or(|due| due <= now))
@@ -131,12 +133,12 @@ impl SyncQueue {
 
     /// When `item` may next be attempted, or `None` when it may be attempted
     /// now because nothing has been tried yet.
-    pub fn next_attempt_at(&self, item: &QueueItem) -> Option<DateTime<Utc>> {
+    pub fn next_attempt_at(&self, item: &QueueItem) -> Option<Timestamp> {
         let last_attempt = item.last_attempt?;
         // the first retry waits the 5s base, and by then one attempt has
         // already been counted.
         let wait = Self::backoff_seconds(item.retry_count.saturating_sub(1));
-        Some(last_attempt + Duration::seconds(wait as i64))
+        Some(last_attempt + SignedDuration::from_secs(wait as i64))
     }
 
     /// Get total number of items in queue.
@@ -155,7 +157,7 @@ impl SyncQueue {
     }
 
     /// Build a push batch from every item due for an attempt at `now`.
-    pub fn build_push_request(&self, now: DateTime<Utc>) -> PushRequest {
+    pub fn build_push_request(&self, now: Timestamp) -> PushRequest {
         PushRequest {
             submissions: self
                 .due(now)
@@ -265,7 +267,7 @@ mod tests {
         queue.enqueue(dup);
         queue.enqueue(bad);
 
-        let request = queue.build_push_request(Utc::now());
+        let request = queue.build_push_request(Timestamp::now());
         assert_eq!(request.submissions.len(), 3);
 
         let response = PushResponse {
@@ -292,8 +294,13 @@ mod tests {
         assert_eq!(queue.count_by_status(SyncStatus::Synced), 2);
         assert_eq!(queue.count_by_status(SyncStatus::Failed), 1);
         // only the failed item is retried, and only once its backoff has passed.
-        let after_backoff = Utc::now() + Duration::seconds(5);
-        assert!(queue.build_push_request(Utc::now()).submissions.is_empty());
+        let after_backoff = Timestamp::now() + SignedDuration::from_secs(5);
+        assert!(
+            queue
+                .build_push_request(Timestamp::now())
+                .submissions
+                .is_empty()
+        );
         assert_eq!(queue.build_push_request(after_backoff).submissions.len(), 1);
         assert_eq!(
             queue.build_push_request(after_backoff).submissions[0].id,
@@ -307,17 +314,33 @@ mod tests {
         let submission = Submission::new(Uuid::new_v4(), 1);
         let submission_id = submission.id;
         queue.enqueue(submission);
-        assert_eq!(queue.due(Utc::now()).len(), 1);
+        assert_eq!(queue.due(Timestamp::now()).len(), 1);
 
         queue.mark_failed(submission_id, "connection refused".to_string());
         let attempted_at = queue.items()[0].last_attempt.unwrap();
-        assert!(queue.due(attempted_at + Duration::seconds(4)).is_empty());
-        assert_eq!(queue.due(attempted_at + Duration::seconds(5)).len(), 1);
+        assert!(
+            queue
+                .due(attempted_at + SignedDuration::from_secs(4))
+                .is_empty()
+        );
+        assert_eq!(
+            queue.due(attempted_at + SignedDuration::from_secs(5)).len(),
+            1
+        );
 
         queue.mark_failed(submission_id, "connection refused".to_string());
         let attempted_at = queue.items()[0].last_attempt.unwrap();
-        assert!(queue.due(attempted_at + Duration::seconds(9)).is_empty());
-        assert_eq!(queue.due(attempted_at + Duration::seconds(10)).len(), 1);
+        assert!(
+            queue
+                .due(attempted_at + SignedDuration::from_secs(9))
+                .is_empty()
+        );
+        assert_eq!(
+            queue
+                .due(attempted_at + SignedDuration::from_secs(10))
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -344,6 +367,19 @@ mod tests {
         restored.mark_failed(submission_id, "connection refused".to_string());
         restored.mark_failed(submission_id, "connection refused".to_string());
         assert_eq!(restored.count_by_status(SyncStatus::Abandoned), 1);
+    }
+
+    #[test]
+    fn test_queue_timestamps_serialize_with_padded_fraction() {
+        let mut queue = SyncQueue::new();
+        queue.enqueue(Submission::new(Uuid::new_v4(), 1));
+        let moment = Timestamp::new(1_786_708_800, 100_000_000).unwrap();
+        queue.items[0].queued_at = moment;
+        queue.items[0].last_attempt = Some(moment);
+
+        let json = serde_json::to_value(&queue).unwrap();
+        assert_eq!(json["items"][0]["queued_at"], "2026-08-14T12:00:00.100Z");
+        assert_eq!(json["items"][0]["last_attempt"], "2026-08-14T12:00:00.100Z");
     }
 
     #[test]

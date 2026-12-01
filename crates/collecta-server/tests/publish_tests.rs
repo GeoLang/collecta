@@ -14,6 +14,7 @@ use collecta_core::submission::{FieldValue, GeoPoint, Submission};
 use collecta_server::auth::{TokenResponse, hash_password};
 use collecta_server::store::{FormWriter, Store, UserRecord};
 use collecta_server::{Config, router};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -322,6 +323,7 @@ async fn first_publish_creates_the_dataset_schema_and_branch() {
     let attachment_id = Uuid::new_v4();
     let mut first = filled_submission(&form, "alpha");
     first.set_value("photo", FieldValue::Attachment(attachment_id));
+    first.completed_at = Some(Timestamp::new(1_786_708_800, 120_000_000).unwrap());
     let second = filled_submission(&form, "beta");
     store_submission(&harness, &first).await;
     store_submission(&harness, &second).await;
@@ -420,7 +422,7 @@ async fn first_publish_creates_the_dataset_schema_and_branch() {
             "photo": format!("{BASE_URL}/api/v1/attachments/{attachment_id}"),
             "submission_id": first.id.to_string(),
             "collector_id": first.collector_id,
-            "completed_at": first.completed_at.unwrap().to_rfc3339(),
+            "completed_at": "2026-08-14T12:00:00.120+00:00",
         })
     );
 

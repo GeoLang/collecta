@@ -17,6 +17,7 @@ use axum::middleware::Next;
 use axum::response::{Json, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use jiff::{SignedDuration, Timestamp};
 use jsonwebtoken::{EncodingKey, Header, encode};
 use platform_auth::{TokenAuthority, bearer_token, verify_token};
 use serde::{Deserialize, Serialize};
@@ -115,7 +116,7 @@ static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| hash_password("no-such-us
 pub fn create_jwt(user: &UserRecord, secret: &str) -> Result<String, jsonwebtoken::errors::Error> {
     let claims = Claims {
         sub: user.id.to_string(),
-        exp: (chrono::Utc::now() + chrono::Duration::hours(TOKEN_TTL_HOURS)).timestamp() as usize,
+        exp: (Timestamp::now() + SignedDuration::from_hours(TOKEN_TTL_HOURS)).as_second() as usize,
         role: user.role.clone(),
     };
     encode(

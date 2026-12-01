@@ -14,12 +14,13 @@ use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
 use axum::response::Json;
 use axum::routing::{get, post};
-use chrono::{Duration, Utc};
+use collecta_core::rfc3339::to_string_with_utc_offset;
 use collecta_core::submission::FieldValue;
 use collecta_core::sync_protocol::{
     FormsPullResponse, PushItemResult, PushItemStatus, PushRequest, PushResponse,
 };
 use collecta_core::{Form, PulledForms, Submission, SyncQueue, SyncStatus};
+use jiff::{SignedDuration, Timestamp};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -60,7 +61,7 @@ fn item_status(queue: &SyncQueue, submission_id: Uuid) -> SyncStatus {
 fn rewind_attempts(path: &Path) {
     let mut queue: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let earlier = (Utc::now() - Duration::hours(1)).to_rfc3339();
+    let earlier = to_string_with_utc_offset(Timestamp::now() - SignedDuration::from_hours(1));
     for item in queue["items"].as_array_mut().unwrap() {
         if !item["last_attempt"].is_null() {
             item["last_attempt"] = serde_json::Value::String(earlier.clone());

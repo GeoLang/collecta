@@ -7,6 +7,7 @@ pub mod attachment;
 pub mod error;
 pub mod form;
 pub mod pulled_forms;
+pub mod rfc3339;
 pub mod submission;
 pub mod sync_protocol;
 pub mod sync_queue;

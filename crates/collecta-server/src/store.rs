@@ -6,6 +6,7 @@
 
 use collecta_core::form::Form;
 use collecta_core::submission::{AttachmentRef, Submission};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -831,7 +832,7 @@ impl Store {
 // fixed-width rfc3339 (microseconds, utc) so lexicographic order matches
 // chronological order for the forms cursor.
 fn timestamp_now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    format!("{:.6}", Timestamp::now())
 }
 
 // anything without a parsable `@<rowid>` suffix is a bare timestamp.

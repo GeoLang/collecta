@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -21,9 +21,11 @@ pub struct Submission {
     /// Field values keyed by field name.
     pub values: HashMap<String, FieldValue>,
     /// When the submission was started.
-    pub started_at: DateTime<Utc>,
+    #[serde(serialize_with = "crate::rfc3339::serialize")]
+    pub started_at: Timestamp,
     /// When the submission was completed.
-    pub completed_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "crate::rfc3339::serialize_optional")]
+    pub completed_at: Option<Timestamp>,
     /// Device GPS location at time of submission.
     pub device_location: Option<GeoPoint>,
     /// Account that filed this, which the server overwrites with the
@@ -43,7 +45,7 @@ impl Submission {
             form_id,
             form_version,
             values: HashMap::new(),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             completed_at: None,
             device_location: None,
             collector_id: None,
@@ -59,7 +61,7 @@ impl Submission {
 
     /// Mark the submission as complete.
     pub fn complete(&mut self) {
-        self.completed_at = Some(Utc::now());
+        self.completed_at = Some(Timestamp::now());
         self.status = SubmissionStatus::Complete;
     }
 

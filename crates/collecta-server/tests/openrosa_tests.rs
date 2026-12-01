@@ -476,7 +476,18 @@ async fn form_list_advertises_hash_and_download_url() {
         resp.headers().get("content-type").unwrap(),
         "text/xml; charset=utf-8"
     );
-    assert!(resp.headers().get("date").is_some());
+    let date = resp
+        .headers()
+        .get("date")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(date.len(), "Fri, 14 Aug 2026 12:00:00 GMT".len(), "{date}");
+    assert!(date.ends_with(" GMT"), "{date}");
+    jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(&date)
+        .unwrap();
 
     let body = body_string(resp).await;
     let doc = parse(&body);

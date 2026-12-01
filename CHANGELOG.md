@@ -153,6 +153,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meaning that id was already taken.
 
 ### Security
+- 2026-12-01: `chrono` is replaced with `jiff` 1.0.3 for RUSTSEC-2026-0543. The
+  timestamp fields on `Submission` and `QueueItem` are `jiff::Timestamp`. The JSON
+  strings are unchanged: `Z` with 0, 3, 6 or 9 fraction digits, and `+00:00` in the
+  published `completed_at` property. Stored `updated_at` values and the OpenRosa
+  `Date` header are unchanged too.
 - 2026-11-05: `require_auth` checks bearer tokens with `platform_auth::verify_token`
   instead of a local decode. `COLLECTA_JWT_SECRET` is the platform secret in the
   compose stack, so a token scoped to another service reached this server. A token

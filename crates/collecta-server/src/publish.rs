@@ -20,6 +20,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use collecta_core::form::{FieldType, Form, FormField};
+use collecta_core::rfc3339::to_string_with_utc_offset;
 use collecta_core::submission::{FieldValue, GeoPoint, Submission};
 
 use crate::auth::Caller;
@@ -493,7 +494,7 @@ fn feature_properties(submission: &Submission, base_url: Option<&str>) -> Map<St
     properties.insert(
         COMPLETED_AT_PROPERTY.to_string(),
         match submission.completed_at {
-            Some(completed) => Value::String(completed.to_rfc3339()),
+            Some(completed) => Value::String(to_string_with_utc_offset(completed)),
             None => Value::Null,
         },
     );

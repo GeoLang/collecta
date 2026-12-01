@@ -23,6 +23,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use jiff::Timestamp;
+use jiff::fmt::rfc2822::DateTimePrinter;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -145,9 +147,9 @@ async fn openrosa_headers(request: axum::extract::Request, next: Next) -> Respon
 
 /// IMF-fixdate, the format the OpenRosa HTTP spec requires.
 fn http_date() -> String {
-    chrono::Utc::now()
-        .format("%a, %d %b %Y %H:%M:%S GMT")
-        .to_string()
+    DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&Timestamp::now())
+        .expect("the current year is positive")
 }
 
 /// An error carrying an `OpenRosaResponse` envelope, which is what Collect

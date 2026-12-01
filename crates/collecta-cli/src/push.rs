@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use chrono::Utc;
 use collecta_core::sync_protocol::{PushItemStatus, PushResponse};
 use collecta_core::{SyncQueue, SyncStatus};
+use jiff::Timestamp;
 
 use crate::Result;
 use crate::http;
@@ -18,7 +18,7 @@ const PUSH_PATH: &str = "/api/v1/sync/push";
 /// every item in it, so those items are retried later rather than dropped.
 pub fn run(queue_path: &Path, server: &str, token: Option<&str>) -> Result<()> {
     let mut queue: SyncQueue = json_file::load(queue_path)?;
-    let request = queue.build_push_request(Utc::now());
+    let request = queue.build_push_request(Timestamp::now());
     if request.submissions.is_empty() {
         println!("{}", nothing_due(&queue));
         return Ok(());

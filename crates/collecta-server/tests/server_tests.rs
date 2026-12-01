@@ -10,6 +10,7 @@ use collecta_core::sync_protocol::{FormsPullResponse, PushItemStatus, PushReques
 use collecta_server::auth::{Claims, TokenResponse, hash_password};
 use collecta_server::store::{AttachmentRow, FormOwner, FormWriter, Store, UserRecord};
 use collecta_server::{Config, router};
+use jiff::{SignedDuration, Timestamp};
 use rust_xlsxwriter::Workbook;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -97,7 +98,7 @@ async fn data_endpoints_require_valid_token() {
         &jsonwebtoken::Header::default(),
         &Claims {
             sub: Uuid::new_v4().to_string(),
-            exp: (chrono::Utc::now() - chrono::Duration::hours(2)).timestamp() as usize,
+            exp: (Timestamp::now() - SignedDuration::from_hours(2)).as_second() as usize,
             role: "admin".to_string(),
         },
         &jsonwebtoken::EncodingKey::from_secret(TEST_SECRET.as_bytes()),
@@ -107,7 +108,7 @@ async fn data_endpoints_require_valid_token() {
         &jsonwebtoken::Header::default(),
         &Claims {
             sub: Uuid::new_v4().to_string(),
-            exp: (chrono::Utc::now() + chrono::Duration::hours(2)).timestamp() as usize,
+            exp: (Timestamp::now() + SignedDuration::from_hours(2)).as_second() as usize,
             role: "admin".to_string(),
         },
         &jsonwebtoken::EncodingKey::from_secret(b"attacker-controlled-secret-0123456789"),
@@ -144,7 +145,7 @@ async fn data_endpoints_require_valid_token() {
 }
 
 fn live_expiry() -> i64 {
-    (chrono::Utc::now() + chrono::Duration::hours(2)).timestamp()
+    (Timestamp::now() + SignedDuration::from_hours(2)).as_second()
 }
 
 fn signed_claims(claims: &serde_json::Value) -> String {
@@ -595,6 +596,33 @@ async fn sync_forms_cursor_tiebreaks_identical_timestamps() {
     let resp = app.clone().oneshot(get(&uri, &token)).await.unwrap();
     let pull3: FormsPullResponse = json_body(resp).await;
     assert_eq!(pull3.forms.len(), 2);
+}
+
+// the forms cursor compares updated_at as text, so every value has one width.
+#[tokio::test]
+async fn form_updated_at_is_fixed_width_utc_microseconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("collecta.db").to_str().unwrap().to_string();
+    let store = seeded_store(&db).await;
+    let form = Form::new("Stamped");
+    store
+        .insert_form(&form, FormWriter::system())
+        .await
+        .unwrap();
+
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&db))
+        .await
+        .unwrap();
+    let updated_at: String = sqlx::query_scalar("SELECT updated_at FROM forms WHERE id = ?")
+        .bind(form.id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (seconds, fraction) = updated_at.split_once('.').unwrap();
+    assert_eq!(seconds.len(), "2026-01-01T00:00:00".len(), "{updated_at}");
+    assert_eq!(fraction.len(), "000000Z".len(), "{updated_at}");
+    assert!(fraction.ends_with('Z'), "{updated_at}");
+    updated_at.parse::<Timestamp>().unwrap();
 }
 
 // a database written before forms had a creator must still open, and the forms
