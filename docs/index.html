@@ -73,10 +73,11 @@ footer{padding:32px 0;text-align:center;color:var(--muted);font-size:.85rem}
 <tr><td>Mobile or desktop client</td><td>Not built, ODK Collect works against the OpenRosa endpoints</td></tr>
 <tr><td>Media attachment upload and download</td><td>Working, OpenRosa multipart upload to disk, authenticated download endpoint</td></tr>
 <tr><td>Deletes and tombstones in sync</td><td>Working, deleted forms surface as tombstones on the sync cursor</td></tr>
-<tr><td>Role-based authorization</td><td>Working, admin/editor/viewer checked on every route, an unknown role is refused</td></tr>
+<tr><td>Role-based authorization</td><td>Protected routes check admin, editor, or viewer roles. Health and login are public.</td></tr>
 <tr><td>Per-form sharing</td><td>Working, a form's creator grants another account read on that form's submissions and attachments</td></tr>
 <tr><td>Ptolemy geodatabase integration</td><td>Working on demand, <code>POST /api/v1/forms/{id}/publish</code> commits a form's submissions there as versioned features, nothing publishes on its own</td></tr>
 </table>
+<p><a href="https://github.com/GeoLang/collecta#quick-start">Run Collecta</a> and try the <a href="https://github.com/GeoLang/collecta/blob/master/docs/reference.md#create-a-form">site inspection example</a> to create a local user, sign in, and create and list a form.</p>
 </div>
 </section>
 
