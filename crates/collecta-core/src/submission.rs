@@ -20,10 +20,10 @@ pub struct Submission {
     pub form_version: u32,
     /// Field values keyed by field name.
     pub values: HashMap<String, FieldValue>,
-    /// When the submission was started.
-    #[serde(serialize_with = "crate::rfc3339::serialize")]
-    pub started_at: Timestamp,
-    /// When the submission was completed.
+    /// When the device started the submission, absent when it did not say.
+    #[serde(serialize_with = "crate::rfc3339::serialize_optional")]
+    pub started_at: Option<Timestamp>,
+    /// When the device completed the submission, absent when it did not say.
     #[serde(serialize_with = "crate::rfc3339::serialize_optional")]
     pub completed_at: Option<Timestamp>,
     /// Device GPS location at time of submission.
@@ -45,7 +45,7 @@ impl Submission {
             form_id,
             form_version,
             values: HashMap::new(),
-            started_at: Timestamp::now(),
+            started_at: Some(Timestamp::now()),
             completed_at: None,
             device_location: None,
             collector_id: None,

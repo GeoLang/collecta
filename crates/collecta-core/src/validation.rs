@@ -59,16 +59,24 @@ fn validate_field(
     }
 
     // a repeat holds instances rather than a value of its own.
-    if field.field_type == FieldType::Repeat {
-        if let Some(FieldValue::Repeat(instances)) = value {
-            validate_instances(field, instances, values, path, errors);
-        }
+    if let Some(FieldValue::Repeat(instances)) = value
+        && field.field_type == FieldType::Repeat
+    {
+        validate_instances(field, instances, values, path, errors);
         return;
     }
 
-    // Skip constraint checks if value is absent/null
+    // Skip type and constraint checks if value is absent/null
     let Some(value) = value else { return };
     if *value == FieldValue::Null {
+        return;
+    }
+
+    if !is_value_of_type(value, &field.field_type) {
+        errors.push(Error::ValidationFailed {
+            field: path.to_string(),
+            reason: format!("not a valid {:?} value", field.field_type),
+        });
         return;
     }
 
@@ -77,6 +85,56 @@ fn validate_field(
         if let Some(err) = check_constraint(path, value, constraint) {
             errors.push(err);
         }
+    }
+}
+
+fn is_value_of_type(value: &FieldValue, field_type: &FieldType) -> bool {
+    match field_type {
+        FieldType::Integer => matches!(value, FieldValue::Integer(_)),
+        FieldType::Decimal => match value {
+            FieldValue::Integer(_) => true,
+            // json has no number for NaN or an infinity
+            FieldValue::Decimal(number) => number.is_finite(),
+            _ => false,
+        },
+        FieldType::Boolean => matches!(value, FieldValue::Boolean(_)),
+        FieldType::MultiSelect => matches!(value, FieldValue::MultiChoice(_)),
+        FieldType::Repeat => matches!(value, FieldValue::Repeat(_)),
+        FieldType::GeoPoint => matches!(value, FieldValue::GeoPoint(_)),
+        // postgis refuses a line under two points and a ring under four, closing point included
+        FieldType::GeoTrace => {
+            matches!(value, FieldValue::GeoTrace(points) if points.len() >= 2)
+        }
+        FieldType::GeoShape => match value {
+            FieldValue::GeoShape(points) => {
+                let closing_points = usize::from(points.first() == points.last());
+                points.len() >= 3 + closing_points
+            }
+            _ => false,
+        },
+        FieldType::Photo
+        | FieldType::Audio
+        | FieldType::Video
+        | FieldType::File
+        | FieldType::Signature => {
+            matches!(value, FieldValue::Text(_) | FieldValue::Attachment(_))
+        }
+        FieldType::Text
+        | FieldType::TextArea
+        | FieldType::Note
+        | FieldType::Date
+        | FieldType::DateTime
+        | FieldType::Time
+        | FieldType::Select
+        | FieldType::Barcode => matches!(
+            value,
+            FieldValue::Text(_)
+                | FieldValue::Date(_)
+                | FieldValue::DateTime(_)
+                | FieldValue::Time(_)
+                | FieldValue::Choice(_)
+                | FieldValue::Barcode(_)
+        ),
     }
 }
 
@@ -216,6 +274,7 @@ fn simple_pattern_match(pattern: &str, text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::form::{Condition, ConditionOp, Constraint, ConstraintKind, FieldType, FormField};
+    use crate::submission::GeoPoint;
 
     fn gated_form(op: ConditionOp, value: serde_json::Value) -> Form {
         let mut form = Form::new("Gated");
@@ -598,18 +657,70 @@ mod tests {
 
     #[test]
     fn test_numeric_and_multichoice_conditions() {
-        let over_ten = gated_form(ConditionOp::GreaterThan, serde_json::json!(10));
+        let mut over_ten = gated_form(ConditionOp::GreaterThan, serde_json::json!(10));
+        over_ten.fields[0].field_type = FieldType::Integer;
         assert!(errors_with_trigger(&over_ten, Some(FieldValue::Integer(4))).is_empty());
         assert_eq!(
             errors_with_trigger(&over_ten, Some(FieldValue::Integer(11))).len(),
             1
         );
 
-        let picked_red = gated_form(ConditionOp::Contains, serde_json::json!("red"));
+        let mut picked_red = gated_form(ConditionOp::Contains, serde_json::json!("red"));
+        picked_red.fields[0].field_type = FieldType::MultiSelect;
         let others = FieldValue::MultiChoice(vec!["green".to_string(), "blue".to_string()]);
         assert!(errors_with_trigger(&picked_red, Some(others)).is_empty());
         let with_red = FieldValue::MultiChoice(vec!["green".to_string(), "red".to_string()]);
         assert_eq!(errors_with_trigger(&picked_red, Some(with_red)).len(), 1);
+    }
+
+    #[test]
+    fn test_a_value_of_another_type_than_its_field_is_refused() {
+        let points = |count: usize| {
+            (0..count)
+                .map(|index| GeoPoint::new(index as f64, (index * index) as f64))
+                .collect::<Vec<_>>()
+        };
+        let closed = |count: usize| {
+            let mut ring = points(count);
+            ring.push(ring[0].clone());
+            ring
+        };
+        for (field_type, value, is_valid) in [
+            (FieldType::Integer, FieldValue::Integer(4), true),
+            (FieldType::Integer, text("four"), false),
+            (FieldType::Integer, FieldValue::Decimal(4.0), false),
+            (FieldType::Decimal, FieldValue::Integer(4), true),
+            (FieldType::Decimal, FieldValue::Decimal(f64::NAN), false),
+            (FieldType::Boolean, text("true"), false),
+            (FieldType::Text, FieldValue::Integer(4), false),
+            (FieldType::Select, text("good"), true),
+            (
+                FieldType::MultiSelect,
+                FieldValue::Choice("a".into()),
+                false,
+            ),
+            (FieldType::Photo, text("1553025782376.jpg"), true),
+            (FieldType::Repeat, text("A1"), false),
+            (FieldType::GeoPoint, text("51.5 -0.12"), false),
+            (FieldType::GeoTrace, FieldValue::GeoTrace(points(1)), false),
+            (FieldType::GeoTrace, FieldValue::GeoTrace(points(2)), true),
+            (FieldType::GeoShape, FieldValue::GeoShape(points(0)), false),
+            (FieldType::GeoShape, FieldValue::GeoShape(points(2)), false),
+            (FieldType::GeoShape, FieldValue::GeoShape(closed(2)), false),
+            (FieldType::GeoShape, FieldValue::GeoShape(points(3)), true),
+            (FieldType::GeoShape, FieldValue::GeoShape(closed(3)), true),
+        ] {
+            let mut form = Form::new("Typed");
+            let mut field = FormField::text("answer", "Answer");
+            field.field_type = field_type;
+            form.add_field(field);
+            let mut submission = Submission::new(form.id, form.version);
+            submission.set_value("answer", value);
+
+            let errors = validate(&form, &submission);
+            let answer = &submission.values["answer"];
+            assert_eq!(errors.is_empty(), is_valid, "{answer:?}: {errors:?}");
+        }
     }
 
     #[test]

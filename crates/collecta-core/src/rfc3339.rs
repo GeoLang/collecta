@@ -56,7 +56,7 @@ mod tests {
 
     fn serialized_started_at(started_at: Timestamp) -> Value {
         let mut submission = Submission::new(Uuid::new_v4(), 1);
-        submission.started_at = started_at;
+        submission.started_at = Some(started_at);
         serde_json::to_value(&submission).unwrap()["started_at"].clone()
     }
 
@@ -66,6 +66,7 @@ mod tests {
         serde_json::from_value::<Submission>(submission)
             .unwrap()
             .started_at
+            .unwrap()
     }
 
     #[test]

@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-17: one submission Ptolemy refuses no longer stops a form from publishing. The
+  others are published and the answer lists the refused ones with the reason, where every
+  publish ended in a 502 that named none. Batches stay under Ptolemy's 2 MB limit.
+- 2026-12-17: an answer of another type than its field, such as text for an integer, a
+  trace of one point or a shape of two, is refused when it is submitted.
+- 2026-12-17: two publishes of a form at once create one dataset, the second waits. It
+  got a 502. A first publish that fails after the dataset was created goes on with that
+  dataset, where every retry was refused because the name was taken.
+- 2026-12-17: `started_at` and `completed_at` of an ODK Collect submission are the times
+  on the device. They were the time of the upload, so a form filled offline on Monday and
+  sent on Friday said Friday. Collect gets `timeStart` and `timeEnd` from the form, and
+  both fields are empty for an instance that has neither.
 - 2026-12-17: a submission over the server's 2 MB limit no longer stops `collecta-cli push`
   from sending the ones after it. The server closed the connection while the body was
   still being sent, which counted as a server that is down. It is no longer sent, and

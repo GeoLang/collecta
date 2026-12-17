@@ -270,9 +270,11 @@ fn write_instance<W: std::io::Write>(w: &mut Writer<W>, form: &Form) -> Result<(
     for field in &form.fields {
         write_instance_node(w, field)?;
     }
-    // collect fills instanceID in via the jr:preload="uid" bind below.
+    // collect fills these in via the jr:preload binds below.
     start(w, "orx:meta", &[])?;
     empty(w, "orx:instanceID", &[])?;
+    empty(w, "orx:timeStart", &[])?;
+    empty(w, "orx:timeEnd", &[])?;
     end(w, "orx:meta")?;
     end(w, INSTANCE_ROOT)?;
     end(w, "instance")?;
@@ -318,6 +320,22 @@ fn write_binds<W: std::io::Write>(
             ("jr:preload", "uid"),
         ],
     )?;
+    // collect sets start when the form is first opened and end when it is finalized.
+    for (element, moment) in [("timeStart", "start"), ("timeEnd", "end")] {
+        empty(
+            w,
+            "bind",
+            &[
+                (
+                    "nodeset",
+                    &format!("/{INSTANCE_ROOT}/orx:meta/orx:{element}"),
+                ),
+                ("type", "xsd:dateTime"),
+                ("jr:preload", "timestamp"),
+                ("jr:preloadParams", moment),
+            ],
+        )?;
+    }
     Ok(())
 }
 

@@ -7,8 +7,12 @@
 //! and records both ids on the form. Every publish after that commits the
 //! submissions no earlier publish recorded, in batches, marking each batch
 //! published as soon as ptolemy accepts it: a run that dies half way leaves the
-//! accepted batches recorded, so the next one sends only the rest.
+//! accepted batches recorded, so the next one sends only the rest. A batch
+//! whose content ptolemy refuses is split until the submissions it refuses are
+//! alone, and those are answered by id with the reason.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Extension;
@@ -42,6 +46,16 @@ const DATASET_SRID: i32 = 4326;
 /// How many features go in one commit.
 const PUBLISH_BATCH_SIZE: usize = 500;
 
+// ptolemy's commit route has axum's default body limit of 2 MiB, less room for the message and author.
+const MAX_BATCH_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
+
+/// What ptolemy answers a commit whose features it will not take.
+const CONTENT_REFUSALS: [StatusCode; 3] = [
+    StatusCode::BAD_REQUEST,
+    StatusCode::PAYLOAD_TOO_LARGE,
+    StatusCode::UNPROCESSABLE_ENTITY,
+];
+
 const PTOLEMY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Route the attachment URLs in a published feature point at.
@@ -72,6 +86,8 @@ const WKB_LINESTRING: u32 = 2;
 const WKB_POLYGON: u32 = 3;
 const WKB_POLYGON_RINGS: u32 = 1;
 
+pub type PublishLocks = Arc<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>>;
+
 /// `POST /api/v1/forms/{form_id}/publish`.
 pub async fn publish(
     State(state): State<AppState>,
@@ -93,6 +109,11 @@ pub async fn publish(
                 .to_string(),
         )
     })?;
+    let form_lock = {
+        let mut locks = state.publish_locks.lock().expect("publish locks");
+        Arc::clone(locks.entry(form_id).or_default())
+    };
+    let _publishing = form_lock.lock().await;
     let form = state
         .store
         .get_form(form_id)
@@ -104,25 +125,68 @@ pub async fn publish(
     let target = match state.store.publish_target(form_id).await? {
         Some(target) => target,
         None => {
-            let target = ptolemy.create_target(&form, &author).await?;
+            let dataset_id = match state.store.publish_dataset(form_id).await? {
+                Some(dataset_id) => dataset_id,
+                None => {
+                    let dataset_id = ptolemy.create_dataset(&form, &author).await?;
+                    state.store.set_publish_dataset(form_id, dataset_id).await?;
+                    dataset_id
+                }
+            };
+            // the schema goes on before any feature, since ptolemy validates a
+            // commit against it
+            ptolemy.set_schema(dataset_id, &form).await?;
+            let target = PublishTarget {
+                dataset_id,
+                branch_id: ptolemy.branch(dataset_id, &author).await?,
+            };
             state.store.set_publish_target(form_id, target).await?;
             target
         }
     };
 
     let submissions = state.store.unpublished_submissions(form_id).await?;
-    let mut operations = Vec::with_capacity(submissions.len());
+    let mut batches: Vec<Vec<InsertOperation>> = Vec::new();
+    let mut batch_bytes = 0;
     let mut skipped = 0;
+    let mut refused = Vec::new();
     for submission in &submissions {
-        match insert_operation(&form, submission, state.base_url.as_deref()) {
-            Some(operation) => operations.push(operation),
-            None => skipped += 1,
+        let Some(operation) = insert_operation(&form, submission, state.base_url.as_deref()) else {
+            skipped += 1;
+            continue;
+        };
+        let comma = 1;
+        let operation_bytes = comma
+            + serde_json::to_vec(&operation)
+                .expect("an operation serializes to json")
+                .len();
+        if operation_bytes > MAX_BATCH_BYTES {
+            refused.push(RefusedSubmission {
+                submission_id: submission.id,
+                reason: format!(
+                    "{operation_bytes} bytes as a feature, and one commit holds {MAX_BATCH_BYTES}"
+                ),
+            });
+            continue;
         }
+        let needs_a_batch = batches.last().is_none_or(|batch| {
+            batch.len() == PUBLISH_BATCH_SIZE || batch_bytes + operation_bytes > MAX_BATCH_BYTES
+        });
+        if needs_a_batch {
+            batches.push(Vec::new());
+            batch_bytes = 0;
+        }
+        batch_bytes += operation_bytes;
+        batches
+            .last_mut()
+            .expect("there is an open batch")
+            .push(operation);
     }
 
     let mut published = 0;
-    for batch in operations.chunks(PUBLISH_BATCH_SIZE) {
-        ptolemy
+    let mut pending: Vec<&[InsertOperation]> = batches.iter().rev().map(Vec::as_slice).collect();
+    while let Some(batch) = pending.pop() {
+        let commit = ptolemy
             .commit(
                 target.branch_id,
                 &commit_message(&form.title, batch.len()),
@@ -130,9 +194,21 @@ pub async fn publish(
                 batch,
             )
             .await?;
-        let ids: Vec<Uuid> = batch.iter().map(|operation| operation.feature_id).collect();
-        state.store.record_published(form_id, &ids).await?;
-        published += batch.len();
+        match (commit, batch) {
+            (Commit::Accepted, _) => {
+                let ids: Vec<Uuid> = batch.iter().map(|operation| operation.feature_id).collect();
+                state.store.record_published(form_id, &ids).await?;
+                published += batch.len();
+            }
+            (Commit::Refused(reason), [operation]) => refused.push(RefusedSubmission {
+                submission_id: operation.feature_id,
+                reason,
+            }),
+            (Commit::Refused(_), _) => {
+                let (first, second) = batch.split_at(batch.len() / 2);
+                pending.extend([second, first]);
+            }
+        }
     }
 
     Ok(Json(PublishResponse {
@@ -140,6 +216,7 @@ pub async fn publish(
         branch_id: target.branch_id,
         published,
         skipped,
+        refused,
         total_published: state.store.published_count(form_id).await?,
     }))
 }
@@ -150,7 +227,20 @@ pub struct PublishResponse {
     branch_id: Uuid,
     published: usize,
     skipped: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<RefusedSubmission>,
     total_published: usize,
+}
+
+#[derive(Serialize)]
+struct RefusedSubmission {
+    submission_id: Uuid,
+    reason: String,
+}
+
+enum Commit {
+    Accepted,
+    Refused(String),
 }
 
 fn commit_message(title: &str, count: usize) -> String {
@@ -184,12 +274,7 @@ impl Ptolemy {
         })
     }
 
-    /// The dataset, its schema and its branch, in the order ptolemy needs them.
-    async fn create_target(
-        &self,
-        form: &Form,
-        author: &str,
-    ) -> Result<PublishTarget, PublishError> {
+    async fn create_dataset(&self, form: &Form, author: &str) -> Result<Uuid, PublishError> {
         let route = format!("{PTOLEMY_API}/datasets");
         let created = self
             .post(
@@ -202,20 +287,18 @@ impl Ptolemy {
                 },
             )
             .await?;
-        let dataset_id = id_of(&route, &created)?;
-        // the schema goes on before any feature, since ptolemy validates a
-        // commit against it
+        id_of(&route, &created)
+    }
+
+    async fn set_schema(&self, dataset_id: Uuid, form: &Form) -> Result<(), PublishError> {
         self.put(
             &format!("{PTOLEMY_API}/datasets/{dataset_id}/schema"),
             &SchemaBody {
                 fields: schema_fields(form),
             },
         )
-        .await?;
-        Ok(PublishTarget {
-            dataset_id,
-            branch_id: self.branch(dataset_id, author).await?,
-        })
+        .await
+        .map(drop)
     }
 
     /// The dataset's `main` branch, created when it has none. A dataset ptolemy
@@ -244,17 +327,19 @@ impl Ptolemy {
         message: &str,
         author: &str,
         operations: &[InsertOperation],
-    ) -> Result<(), PublishError> {
-        self.post(
-            &format!("{PTOLEMY_API}/branches/{branch_id}/commit"),
-            &CommitBody {
-                message,
-                author,
-                operations,
-            },
-        )
-        .await
-        .map(drop)
+    ) -> Result<Commit, PublishError> {
+        let route = format!("{PTOLEMY_API}/branches/{branch_id}/commit");
+        let body = CommitBody {
+            message,
+            author,
+            operations,
+        };
+        match self.send_post(&route, &body).await {
+            Ok(response) if CONTENT_REFUSALS.contains(&response.status()) => {
+                Ok(Commit::Refused(failure_text(response).await))
+            }
+            sent => self.read(&route, sent).await.map(|_| Commit::Accepted),
+        }
     }
 
     async fn get(&self, route: &str) -> Result<Value, PublishError> {
@@ -268,14 +353,21 @@ impl Ptolemy {
     }
 
     async fn post<T: Serialize>(&self, route: &str, body: &T) -> Result<Value, PublishError> {
-        let sent = self
-            .client
+        let sent = self.send_post(route, body).await;
+        self.read(route, sent).await
+    }
+
+    async fn send_post<T: Serialize>(
+        &self,
+        route: &str,
+        body: &T,
+    ) -> reqwest::Result<reqwest::Response> {
+        self.client
             .post(format!("{}{route}", self.base))
             .bearer_auth(&self.token)
             .json(body)
             .send()
-            .await;
-        self.read(route, sent).await
+            .await
     }
 
     async fn put<T: Serialize>(&self, route: &str, body: &T) -> Result<Value, PublishError> {
@@ -291,7 +383,7 @@ impl Ptolemy {
 
     /// The answer's json, or the error the status says it is. A refused token is
     /// the caller's problem and comes back as 403. Anything else is ptolemy's
-    /// and comes back as 502 naming the status.
+    /// and comes back as 502 with the status and ptolemy's reason.
     async fn read(
         &self,
         route: &str,
@@ -311,13 +403,23 @@ impl Ptolemy {
             ));
         }
         if !status.is_success() {
+            let failure = failure_text(response).await;
             return Err(PublishError(
                 StatusCode::BAD_GATEWAY,
-                format!("ptolemy answered {route} with {status}"),
+                format!("ptolemy answered {route} with {failure}"),
             ));
         }
         // a PUT answers with a status and no body, which is not an error here
         Ok(response.json().await.unwrap_or(Value::Null))
+    }
+}
+
+async fn failure_text(response: reqwest::Response) -> String {
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    match body.get("error").and_then(Value::as_str) {
+        Some(reason) => format!("{status}: {reason}"),
+        None => status.to_string(),
     }
 }
 

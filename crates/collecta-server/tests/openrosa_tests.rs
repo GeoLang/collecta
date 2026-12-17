@@ -60,6 +60,14 @@ fn xform_renders_every_field_type() {
         .expect("instanceID bind");
     assert_eq!(meta_bind.attr("jr:preload").as_deref(), Some("uid"));
 
+    for (element, moment) in [("orx:timeStart", "start"), ("orx:timeEnd", "end")] {
+        assert!(doc.find(element).is_some(), "no {element} in the instance");
+        let bind = bind_for(&doc, &format!("/data/orx:meta/{element}"));
+        assert_eq!(bind.attr("type").as_deref(), Some("xsd:dateTime"));
+        assert_eq!(bind.attr("jr:preload").as_deref(), Some("timestamp"));
+        assert_eq!(bind.attr("jr:preloadParams").as_deref(), Some(moment));
+    }
+
     for (field, expected_type) in [
         ("q_text", "xsd:string"),
         ("q_integer", "xsd:int"),
@@ -773,6 +781,43 @@ async fn submission_becomes_typed_field_values() {
         .id
         .to_string();
     assert_eq!(stored[0].collector_id.as_deref(), Some(submitter.as_str()));
+}
+
+#[tokio::test]
+async fn capture_times_come_from_the_device_and_not_from_the_upload() {
+    let (app, form, store) = app_parts().await;
+    let untimed = minimal_instance(form.id, "uuid:aaaaaaaa-0000-0000-0000-000000000001");
+    let with_times = |instance_id: &str, start: &str, end: &str| {
+        minimal_instance(form.id, instance_id).replace(
+            "</instanceID>",
+            &format!("</instanceID><timeStart>{start}</timeStart><timeEnd>{end}</timeEnd>"),
+        )
+    };
+    let timed = with_times(
+        "uuid:aaaaaaaa-0000-0000-0000-000000000002",
+        "2026-07-27T09:15:00.000-04:00",
+        "2026-07-27T09:42:30.500-04",
+    );
+    for xml in [&timed, &untimed] {
+        let resp = post_submission(&app, &[instance_part(xml)]).await;
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    let stored = store.list_submissions(form.id).await.unwrap();
+    let time = |text: &str| Some(text.parse::<jiff::Timestamp>().unwrap());
+    assert_eq!(stored[0].started_at, time("2026-07-27T13:15:00Z"));
+    assert_eq!(stored[0].completed_at, time("2026-07-27T13:42:30.5Z"));
+    assert_eq!((stored[1].started_at, stored[1].completed_at), (None, None));
+
+    let unreadable = with_times(
+        "uuid:aaaaaaaa-0000-0000-0000-000000000003",
+        "Monday",
+        "2026-07-27T09:42:30.500-04:00",
+    );
+    let resp = post_submission(&app, &[instance_part(&unreadable)]).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = body_string(resp).await;
+    assert!(body.contains("meta/timeStart"), "{body}");
 }
 
 #[tokio::test]

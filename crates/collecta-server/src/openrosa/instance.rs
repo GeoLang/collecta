@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 
 use collecta_core::form::{FieldType, Form, FormField};
-use collecta_core::submission::{FieldValue, GeoPoint, Submission};
+use collecta_core::submission::{FieldValue, GeoPoint, Submission, SubmissionStatus};
+use jiff::Timestamp;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
@@ -269,6 +270,16 @@ pub fn to_submission(
     submission.collector_id = Some(collector_id.to_string());
     let mut errors = answers_without_a_field(&instance.root, &form.fields, form.version);
 
+    match device_time(&instance.root, "timeStart") {
+        Ok(started_at) => submission.started_at = started_at,
+        Err(e) => errors.push(e),
+    }
+    match device_time(&instance.root, "timeEnd") {
+        Ok(completed_at) => submission.completed_at = completed_at,
+        Err(e) => errors.push(e),
+    }
+    submission.status = SubmissionStatus::Complete;
+
     for field in &form.fields {
         if field.field_type == FieldType::Repeat {
             let rows: Vec<HashMap<String, FieldValue>> = instance
@@ -296,8 +307,20 @@ pub fn to_submission(
         }
     }
 
-    submission.complete();
     (submission, errors)
+}
+
+fn device_time(root: &Node, element: &str) -> Result<Option<Timestamp>, String> {
+    let text = root
+        .child("meta")
+        .and_then(|meta| meta.child(element))
+        .map(|node| node.text.trim())
+        .filter(|text| !text.is_empty());
+    text.map(|text| {
+        text.parse::<Timestamp>()
+            .map_err(|_| format!("meta/{element} is not a date and time with an offset: {text}"))
+    })
+    .transpose()
 }
 
 fn answers_without_a_field(node: &Node, fields: &[FormField], version: u32) -> Vec<String> {

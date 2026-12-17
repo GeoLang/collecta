@@ -209,13 +209,18 @@ answers 503.
 ```
 
 `published` and `skipped` count this call, `total_published` counts every submission of
-the form published so far.
+the form published so far. Submissions Ptolemy refuses, such as one whose answers no
+longer fit the dataset's schema or one over 2 MB, do not stop the others. They are listed
+under `refused` with a `submission_id` and a `reason`, and the next publish sends them
+again. The field is absent when there are none.
 
 The caller's own bearer token is forwarded to Ptolemy, so collecta stores no credential
 there and can publish only what the caller could have written by hand. This needs
 `COLLECTA_JWT_SECRET` to be the secret Ptolemy validates with, which is what the platform
 compose sets it to. A token Ptolemy refuses comes back as 403, and a Ptolemy that is
-unreachable or failing comes back as 502 naming its status.
+unreachable or failing comes back as 502 with its status and reason. One form is
+published by one request at a time, a second one waits for the first. Ptolemy dataset
+names are unique, so a form whose title is already a dataset's name gets 502 with a 409.
 
 The first publish of a form creates the dataset (named after the form title, srid 4326),
 sets its attribute schema, creates its `main` branch, and records the dataset and branch
@@ -233,10 +238,10 @@ Each feature is one submission:
   `collector_id` and `completed_at`. Attachments become absolute download URLs built from
   `COLLECTA_BASE_URL`, so the bytes stay here and the feature points at them
 
-Features are committed in batches of 500, and each batch is recorded as published the
-moment Ptolemy accepts it. A publish that dies half way therefore leaves the accepted
-batches recorded, and the next one sends only the rest. A submission already published is
-never sent again.
+Features are committed in batches of up to 500 and 2 MB, and each batch is recorded as
+published the moment Ptolemy accepts it. A publish that dies half way therefore leaves the
+accepted batches recorded, and the next one sends only the rest. A submission already
+published is never sent again.
 
 ---
 
@@ -269,8 +274,8 @@ with inline choices, repeats→repeat groups). The `relevant`, `constraint`, and
 **Collect evaluates them on the device**. A form built through the API carries no raw
 expression, so a field's `Condition` is rendered into the `relevant` attribute instead.
 Where a field has both, the raw expression wins because it can say more. What the
-server enforces on ingest is what its own validation engine models: the constraints,
-plus the `relevant` condition where one was modelled.
+server enforces on ingest is what its own validation engine models: the type of each
+answer, the constraints, and the `relevant` condition where one was modelled.
 
 The one thing the renderer rewrites is the XLSForm `${name}` shorthand, which is not
 XPath. Like pyxform, it becomes the referenced field's path: absolute
@@ -291,6 +296,10 @@ A submission is checked against the form version it names. The server keeps the 
 definition posted for each version, so raise `version` whenever a question is added,
 renamed or removed. An answer to a question that version does not have gets 400, and
 Collect keeps the submission on the device.
+
+`started_at` and `completed_at` come from `meta/timeStart` and `meta/timeEnd`, which
+Collect sets when the form is opened and when it is finalized. An instance without them
+has neither time, and one that is not a date and time with an offset gets 400.
 
 `meta/instanceID` is the idempotency key. Collect splits a large submission across
 several POSTs, repeating the identical instance XML each time, so:

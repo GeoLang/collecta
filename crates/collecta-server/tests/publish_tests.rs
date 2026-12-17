@@ -49,7 +49,15 @@ struct FakeState {
     refuse_with: Arc<Mutex<Option<StatusCode>>>,
     /// Fail commits from this one on, counting from 1.
     fail_commits_from: Arc<Mutex<Option<usize>>>,
+    /// Answer paths ending in this with a 500.
+    fail_path: Arc<Mutex<Option<&'static str>>>,
 }
+
+/// A commit holding a feature of this site is refused whole, as ptolemy does
+/// for a property that does not fit the dataset's schema.
+const REFUSED_SITE: &str = "refused site";
+const REFUSAL: &str =
+    "Schema validation failed: 1 error(s): field 'poles' expected type Integer, got string";
 
 struct FakePtolemy {
     base_url: String,
@@ -101,6 +109,7 @@ async fn fake_ptolemy() -> FakePtolemy {
         branch_id: Uuid::new_v4(),
         refuse_with: Arc::new(Mutex::new(None)),
         fail_commits_from: Arc::new(Mutex::new(None)),
+        fail_path: Arc::new(Mutex::new(None)),
     };
     let app = Router::new().fallback(serve).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -121,6 +130,7 @@ async fn serve(
 ) -> Response {
     let path = uri.path().to_string();
     let commit = path.ends_with("/commit");
+    let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let commits_so_far = {
         let mut requests = state.requests.lock().unwrap();
         requests.push(Recorded {
@@ -129,7 +139,7 @@ async fn serve(
             authorization: headers
                 .get("authorization")
                 .map(|value| value.to_str().unwrap().to_string()),
-            body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+            body: sent.clone(),
         });
         requests
             .iter()
@@ -140,7 +150,20 @@ async fn serve(
     if let Some(status) = *state.refuse_with.lock().unwrap() {
         return (status, Json(json!({ "error": "no" }))).into_response();
     }
+    if let Some(suffix) = *state.fail_path.lock().unwrap()
+        && path.ends_with(suffix)
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     if commit {
+        let is_refused = sent["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|operation| operation["properties"]["site_name"] == REFUSED_SITE);
+        if is_refused {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": REFUSAL }))).into_response();
+        }
         if let Some(first_failure) = *state.fail_commits_from.lock().unwrap()
             && commits_so_far >= first_failure
         {
@@ -514,6 +537,112 @@ async fn a_failed_batch_leaves_the_accepted_ones_published() {
     let operations = commits[0]["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1);
     assert_eq!(operations[0]["feature_id"], json!(ids[PUBLISH_BATCH_SIZE]));
+}
+
+#[tokio::test]
+async fn a_submission_ptolemy_refuses_is_named_and_the_rest_publish() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    let refused = filled_submission(&form, REFUSED_SITE);
+    for submission in [
+        &filled_submission(&form, "alpha"),
+        &filled_submission(&form, "beta"),
+        &refused,
+        &filled_submission(&form, "gamma"),
+        &filled_submission(&form, "delta"),
+    ] {
+        store_submission(&harness, submission).await;
+    }
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = json_body(response).await;
+    assert_eq!(body["published"], json!(4));
+    assert_eq!(body["total_published"], json!(4));
+    assert_eq!(
+        body["refused"],
+        json!([{
+            "submission_id": refused.id,
+            "reason": format!("400 Bad Request: {REFUSAL}"),
+        }])
+    );
+}
+
+#[tokio::test]
+async fn a_batch_stays_under_the_body_limit_of_ptolemy() {
+    const AXUM_DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    for _ in 0..4 {
+        let site = "x".repeat(600 * 1024);
+        store_submission(&harness, &filled_submission(&form, &site)).await;
+    }
+    let too_large = filled_submission(&form, &"x".repeat(3 * 1024 * 1024));
+    store_submission(&harness, &too_large).await;
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = json_body(response).await;
+    assert_eq!(body["published"], json!(4));
+    assert_eq!(body["refused"][0]["submission_id"], json!(too_large.id));
+
+    let commits = ptolemy.commits();
+    assert_eq!(commits.len(), 2);
+    for commit in commits {
+        assert!(commit.to_string().len() <= AXUM_DEFAULT_BODY_LIMIT);
+    }
+}
+
+#[tokio::test]
+async fn two_publishes_at_once_create_one_dataset() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    store_submission(&harness, &filled_submission(&form, "alpha")).await;
+
+    let (first, second) = tokio::join!(
+        publish(&harness.app, form.id, &harness.owner_token),
+        publish(&harness.app, form.id, &harness.owner_token),
+    );
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(datasets_created(&ptolemy), 1);
+    assert_eq!(ptolemy.commits().len(), 1);
+}
+
+#[tokio::test]
+async fn a_publish_that_failed_after_the_dataset_was_created_goes_on_with_it() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    store_submission(&harness, &filled_submission(&form, "alpha")).await;
+
+    for failing_path in ["/schema", "/branches"] {
+        *ptolemy.state.fail_path.lock().unwrap() = Some(failing_path);
+        let response = publish(&harness.app, form.id, &harness.owner_token).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+    *ptolemy.state.fail_path.lock().unwrap() = None;
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = json_body(response).await;
+    assert_eq!(body["published"], json!(1));
+    assert_eq!(datasets_created(&ptolemy), 1);
+}
+
+fn datasets_created(ptolemy: &FakePtolemy) -> usize {
+    ptolemy
+        .paths()
+        .iter()
+        .filter(|path| *path == "POST /api/v1/datasets")
+        .count()
 }
 
 #[tokio::test]

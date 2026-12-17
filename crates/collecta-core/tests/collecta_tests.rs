@@ -219,14 +219,15 @@ fn test_validate_unknown_field() {
 #[test]
 fn test_validate_min_constraint() {
     let mut form = Form::new("Numeric Test");
-    form.add_field(
-        FormField::text("count", "Count")
+    form.add_field(FormField {
+        field_type: FieldType::Integer,
+        ..FormField::text("count", "Count")
             .set_required()
             .with_constraint(Constraint {
                 kind: ConstraintKind::Min(1.0),
                 message: "must be at least 1".into(),
-            }),
-    );
+            })
+    });
 
     let mut sub = Submission::new(form.id, 1);
     sub.set_value("count", FieldValue::Integer(0));
@@ -242,12 +243,13 @@ fn test_validate_min_constraint() {
 #[test]
 fn test_validate_max_constraint_passes() {
     let mut form = Form::new("Numeric Test");
-    form.add_field(
-        FormField::text("score", "Score").with_constraint(Constraint {
+    form.add_field(FormField {
+        field_type: FieldType::Decimal,
+        ..FormField::text("score", "Score").with_constraint(Constraint {
             kind: ConstraintKind::Max(100.0),
             message: "max 100".into(),
-        }),
-    );
+        })
+    });
 
     let mut sub = Submission::new(form.id, 1);
     sub.set_value("score", FieldValue::Decimal(99.5));
@@ -358,8 +360,9 @@ fn test_full_workflow_field_survey() {
     // Build form
     let mut form = Form::new("Tree Survey");
     form.add_field(FormField::text("species", "Species").set_required());
-    form.add_field(
-        FormField::text("diameter_cm", "Diameter (cm)")
+    form.add_field(FormField {
+        field_type: FieldType::Decimal,
+        ..FormField::text("diameter_cm", "Diameter (cm)")
             .set_required()
             .with_constraint(Constraint {
                 kind: ConstraintKind::Min(1.0),
@@ -368,8 +371,8 @@ fn test_full_workflow_field_survey() {
             .with_constraint(Constraint {
                 kind: ConstraintKind::Max(500.0),
                 message: "diameter too large".into(),
-            }),
-    );
+            })
+    });
     form.add_field(FormField::geopoint("tree_location", "Tree GPS").set_required());
     form.add_field(FormField::text("health", "Health Notes"));
 
@@ -393,14 +396,15 @@ fn test_full_workflow_field_survey() {
 fn test_full_workflow_invalid_submission() {
     let mut form = Form::new("Pipe Inspection");
     form.add_field(FormField::text("pipe_id", "Pipe ID").set_required());
-    form.add_field(
-        FormField::text("pressure_psi", "Pressure (PSI)")
+    form.add_field(FormField {
+        field_type: FieldType::Decimal,
+        ..FormField::text("pressure_psi", "Pressure (PSI)")
             .set_required()
             .with_constraint(Constraint {
                 kind: ConstraintKind::Min(0.0),
                 message: "pressure cannot be negative".into(),
-            }),
-    );
+            })
+    });
 
     let mut sub = Submission::new(form.id, form.version);
     // Missing pipe_id (required)

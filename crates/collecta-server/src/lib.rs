@@ -88,6 +88,7 @@ pub struct AppState {
     pub data_dir: Arc<FsPath>,
     pub base_url: Option<Arc<str>>,
     pub ptolemy_url: Option<Arc<str>>,
+    pub publish_locks: publish::PublishLocks,
 }
 
 /// Build the router over an already-open [`Store`].
@@ -105,6 +106,7 @@ pub fn router(store: Store, config: Config) -> Router {
         data_dir: Arc::from(config.data_dir.as_path()),
         base_url: config.base_url.as_deref().map(Arc::from),
         ptolemy_url: config.ptolemy_url.as_deref().map(Arc::from),
+        publish_locks: publish::PublishLocks::default(),
     };
     // form discovery, open to any authenticated account, plus the routes whose
     // handlers narrow to the form's creator, its grantees, and admins.

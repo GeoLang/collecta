@@ -779,7 +779,7 @@ impl Store {
         Ok(rows.iter().map(row_json).collect())
     }
 
-    /// Where this form publishes, or `None` when it has never been published.
+    /// Where this form publishes, or `None` until the dataset has its schema and branch.
     pub async fn publish_target(
         &self,
         form_id: Uuid,
@@ -803,6 +803,30 @@ impl Store {
                 dataset_id,
                 branch_id,
             }))
+    }
+
+    pub async fn publish_dataset(&self, form_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT ptolemy_dataset_id FROM forms
+             WHERE id = ? AND ptolemy_dataset_id IS NOT NULL AND deleted_at IS NULL",
+        )
+        .bind(form_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| row_uuid(&row, "ptolemy_dataset_id")))
+    }
+
+    pub async fn set_publish_dataset(
+        &self,
+        form_id: Uuid,
+        dataset_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE forms SET ptolemy_dataset_id = ? WHERE id = ?")
+            .bind(dataset_id.to_string())
+            .bind(form_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     pub async fn set_publish_target(
