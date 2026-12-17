@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-17: `collecta-cli push` no longer abandons the queue after five pushes with no
+  connection or an expired token. Only the server's rejection of an item counts. A queue
+  over 2 MB is sent in batches, where every push of it was refused.
+  `collecta-cli retry` queues abandoned submissions again.
 - 2026-12-17: a submission is checked against the form version it names, on
   `/submission`, `POST /forms/{id}/submissions` and the sync push. The server keeps
   every version from now on. A device with an older version got 201 and lost the

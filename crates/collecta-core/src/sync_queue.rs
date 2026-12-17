@@ -26,7 +26,7 @@ pub struct QueueItem {
     pub submission: Submission,
     /// Current sync status.
     pub status: SyncStatus,
-    /// Number of failed attempts.
+    /// Number of times the server rejected it.
     pub retry_count: u32,
     /// When the item was queued.
     #[serde(serialize_with = "crate::rfc3339::serialize")]
@@ -115,6 +115,31 @@ impl SyncQueue {
                 item.status = SyncStatus::Failed;
             }
         }
+    }
+
+    /// Mark an item whose request failed before the server judged it. It is
+    /// retried after the first backoff step and is never abandoned for this.
+    pub fn mark_unsent(&mut self, submission_id: Uuid, error: String) {
+        if let Some(item) = self.find_mut(submission_id) {
+            item.status = SyncStatus::Failed;
+            item.last_attempt = Some(Timestamp::now());
+            item.last_error = Some(error);
+        }
+    }
+
+    /// Put every abandoned item back in the queue with its retries restored,
+    /// and return how many there were.
+    pub fn requeue_abandoned(&mut self) -> usize {
+        let mut requeued = 0;
+        for item in &mut self.items {
+            if item.status == SyncStatus::Abandoned {
+                item.status = SyncStatus::Pending;
+                item.retry_count = 0;
+                item.last_attempt = None;
+                requeued += 1;
+            }
+        }
+        requeued
     }
 
     /// Every item in the queue, in the order they were enqueued.

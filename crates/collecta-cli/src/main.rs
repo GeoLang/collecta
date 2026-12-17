@@ -1,8 +1,9 @@
 //! Collecta command-line client.
 //!
 //! `submit` enqueues a submission file into a queue on disk, `push` drains that
-//! queue to a server, `status` lists what is in it, `pull` fetches form
-//! definitions from a server into a second file. Only `push` and `pull` need
+//! queue to a server, `status` lists what is in it, `retry` queues the
+//! abandoned items again, `pull` fetches form definitions from a server into a
+//! second file. Only `push` and `pull` need
 //! the network: a submission is queued whether or not the server can be
 //! reached, and stays queued until the server has taken it.
 
@@ -29,6 +30,7 @@ const USAGE: &str = "usage:
   collecta-cli push --server <url> [--token <jwt>] [--queue <path>]
   collecta-cli pull --server <url> [--token <jwt>] [--forms <path>]
   collecta-cli status [--queue <path>]
+  collecta-cli retry [--queue <path>]
 
 The queue file defaults to ./collecta-queue.json, or $COLLECTA_QUEUE.
 The forms file defaults to ./collecta-forms.json, or $COLLECTA_FORMS.
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
             None => return usage(),
         },
         Some("status") => status(&queue_path),
+        Some("retry") => retry(&queue_path),
         _ => return usage(),
     };
 
@@ -100,6 +103,14 @@ fn submit(queue_path: &Path, submission_path: &Path) -> Result<()> {
         queue.pending().len(),
         queue_path.display()
     );
+    Ok(())
+}
+
+fn retry(queue_path: &Path) -> Result<()> {
+    let mut queue: SyncQueue = json_file::load(queue_path)?;
+    let requeued = queue.requeue_abandoned();
+    json_file::save(queue_path, &queue)?;
+    println!("{requeued} abandoned submissions queued again");
     Ok(())
 }
 

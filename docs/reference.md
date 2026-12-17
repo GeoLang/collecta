@@ -113,8 +113,9 @@ in a file between runs.
 - **Queue submissions locally** so collection does not need connectivity
 - **Exponential backoff retry**: 5 s after the first failure, doubling each time, capped
   at 5 min. A failed item is left out of the push batch until its wait has passed.
-- **Max retries**: an item is marked Abandoned after 5 failures, or the count passed to
-  `SyncQueue::with_max_retries`
+- **Max retries**: an item is marked Abandoned after the server rejects it 5 times, or the
+  count passed to `SyncQueue::with_max_retries`. A request that fails as a whole does not
+  count.
 - **Status tracking**: Pending, InProgress, Synced, Failed, Abandoned
 - Submissions only. Attachment sync is not implemented on either side.
 
@@ -408,6 +409,9 @@ cargo run -p collecta-cli -- submit inspection.json
 # what is queued, and when each failed item is due again
 cargo run -p collecta-cli -- status
 
+# queue abandoned items again, after fixing what the server rejected
+cargo run -p collecta-cli -- retry
+
 # drain the queue
 cargo run -p collecta-cli -- push --server http://localhost:3000 --token "$TOKEN"
 
@@ -424,9 +428,10 @@ to the GitHub release.
 
 A push sends the items that are due and applies the per-item result: `accepted` and
 `duplicate` mark an item synced, `error` marks it failed and shows the server's message.
-A request that never lands fails every item in the batch, so a server that is down costs
-one retry rather than the queue. Failed items wait out their backoff before going out
-again, and `push` exits non-zero when the request itself failed.
+After five rejections an item is abandoned and is not sent until `retry`. A server that is
+down or refuses the token costs no item a retry. Failed items wait out their backoff before
+going out again, and `push` exits non-zero when a request failed. A large queue goes out in
+batches of 1 MiB, since the server refuses a body over 2 MiB.
 
 A pull stores the forms and the cursor in `./collecta-forms.json`, overridable with
 `$COLLECTA_FORMS` or `--forms <path>`. It sends the stored cursor as `since`, so the first

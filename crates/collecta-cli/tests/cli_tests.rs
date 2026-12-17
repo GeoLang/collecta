@@ -303,7 +303,7 @@ fn push_after_the_server_returns_marks_the_queued_submission_synced() {
     assert!(!down.status.success(), "push should fail with no server");
     let queue = read_queue(&path);
     assert_eq!(item_status(&queue, submission.id), SyncStatus::Failed);
-    assert_eq!(queue.items()[0].retry_count, 1);
+    assert_eq!(queue.items()[0].retry_count, 0);
     assert!(queue.items()[0].last_error.is_some());
 
     // still inside the 5s backoff, so the retry is held back and nothing is sent.
@@ -440,6 +440,150 @@ fn push_reports_a_rejecting_server_and_keeps_the_item() {
 
     let queue = read_queue(&path);
     assert_eq!(item_status(&queue, submission.id), SyncStatus::Failed);
+    assert_eq!(queue.items()[0].retry_count, 0);
+}
+
+#[test]
+fn pushes_without_a_connection_never_abandon_the_queue() {
+    let directory = TempDir::new().unwrap();
+    let path = queue_path(&directory);
+    let submission = write_submission(directory.path(), "alpha");
+    run_cli(&[
+        "submit",
+        directory.path().join("alpha.json").to_str().unwrap(),
+        "--queue",
+        path.to_str().unwrap(),
+    ]);
+    for _ in 0..7 {
+        let down = run_cli(&[
+            "push",
+            "--server",
+            &closed_address(),
+            "--queue",
+            path.to_str().unwrap(),
+        ]);
+        assert!(!down.status.success());
+        rewind_attempts(&path);
+    }
+
+    let server = start_stub_server(Vec::new());
+    run_cli(&[
+        "push",
+        "--server",
+        &server.base_url,
+        "--queue",
+        path.to_str().unwrap(),
+    ]);
+
+    assert_eq!(
+        item_status(&read_queue(&path), submission.id),
+        SyncStatus::Synced
+    );
+}
+
+#[test]
+fn retry_sends_an_abandoned_submission_again() {
+    let directory = TempDir::new().unwrap();
+    let path = queue_path(&directory);
+    let submission = write_submission(directory.path(), "alpha");
+    run_cli(&[
+        "submit",
+        directory.path().join("alpha.json").to_str().unwrap(),
+        "--queue",
+        path.to_str().unwrap(),
+    ]);
+    let rejecting = start_stub_server(vec![submission.id]);
+    for _ in 0..5 {
+        run_cli(&[
+            "push",
+            "--server",
+            &rejecting.base_url,
+            "--queue",
+            path.to_str().unwrap(),
+        ]);
+        rewind_attempts(&path);
+    }
+    assert_eq!(
+        item_status(&read_queue(&path), submission.id),
+        SyncStatus::Abandoned
+    );
+
+    let retry = run_cli(&["retry", "--queue", path.to_str().unwrap()]);
+    assert!(retry.status.success());
+    let server = start_stub_server(Vec::new());
+    run_cli(&[
+        "push",
+        "--server",
+        &server.base_url,
+        "--queue",
+        path.to_str().unwrap(),
+    ]);
+
+    assert_eq!(
+        item_status(&read_queue(&path), submission.id),
+        SyncStatus::Synced
+    );
+}
+
+#[test]
+fn a_queue_over_the_servers_body_limit_goes_out_in_batches() {
+    let directory = TempDir::new().unwrap();
+    let path = queue_path(&directory);
+    let mut queue = SyncQueue::new();
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        let mut submission = Submission::new(Uuid::new_v4(), 1);
+        submission.set_value("notes", FieldValue::Text("x".repeat(600 * 1024)));
+        ids.push(submission.id);
+        queue.enqueue(submission);
+    }
+    std::fs::write(&path, serde_json::to_vec(&queue).unwrap()).unwrap();
+
+    let server = start_stub_server(Vec::new());
+    let output = run_cli(&[
+        "push",
+        "--server",
+        &server.base_url,
+        "--queue",
+        path.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "push failed: {output:?}");
+    assert_eq!(server.pushed_ids(), ids);
+    assert!(
+        read_queue(&path)
+            .items()
+            .iter()
+            .all(|item| item.status == SyncStatus::Synced)
+    );
+}
+
+#[test]
+fn a_submission_too_large_for_the_server_does_not_hold_up_the_others() {
+    let directory = TempDir::new().unwrap();
+    let path = queue_path(&directory);
+    let mut queue = SyncQueue::new();
+    let mut too_large = Submission::new(Uuid::new_v4(), 1);
+    too_large.set_value("notes", FieldValue::Text("x".repeat(3 * 1024 * 1024)));
+    let small = Submission::new(Uuid::new_v4(), 1);
+    let (too_large_id, small_id) = (too_large.id, small.id);
+    queue.enqueue(too_large);
+    queue.enqueue(small);
+    std::fs::write(&path, serde_json::to_vec(&queue).unwrap()).unwrap();
+
+    let server = start_stub_server(Vec::new());
+    let output = run_cli(&[
+        "push",
+        "--server",
+        &server.base_url,
+        "--queue",
+        path.to_str().unwrap(),
+    ]);
+
+    assert!(!output.status.success());
+    let queue = read_queue(&path);
+    assert_eq!(item_status(&queue, small_id), SyncStatus::Synced);
+    assert_eq!(item_status(&queue, too_large_id), SyncStatus::Failed);
     assert_eq!(queue.items()[0].retry_count, 1);
 }
 
