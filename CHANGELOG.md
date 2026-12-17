@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-17: a submission over the server's 2 MB limit no longer stops `collecta-cli push`
+  from sending the ones after it. The server closed the connection while the body was
+  still being sent, which counted as a server that is down. It is no longer sent, and
+  the push reports its size.
 - 2026-12-17: `collecta-cli push` no longer abandons the queue after five pushes with no
   connection or an expired token. Only the server's rejection of an item counts. A queue
   over 2 MB is sent in batches, where every push of it was refused.

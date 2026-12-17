@@ -11,6 +11,9 @@ use uuid::Uuid;
 use crate::form::Form;
 use crate::submission::Submission;
 
+/// The server answers 413 to a push body over this.
+pub const MAX_PUSH_BODY_BYTES: usize = 2 * 1024 * 1024;
+
 /// Body of `POST /api/v1/sync/push`: a batch of queued submissions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PushRequest {

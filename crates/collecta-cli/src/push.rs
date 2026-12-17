@@ -2,23 +2,23 @@
 
 use std::path::Path;
 
-use collecta_core::sync_protocol::{PushItemStatus, PushRequest, PushResponse};
+use collecta_core::sync_protocol::{
+    MAX_PUSH_BODY_BYTES, PushItemStatus, PushRequest, PushResponse,
+};
 use collecta_core::{Submission, SyncQueue, SyncStatus};
 use jiff::Timestamp;
-use reqwest::StatusCode;
 
 use crate::Result;
 use crate::http;
 use crate::json_file;
 
 const PUSH_PATH: &str = "/api/v1/sync/push";
-// axum refuses a json body over 2 MiB
-const MAX_BATCH_BYTES: usize = 1024 * 1024;
+const MAX_BATCH_BYTES: usize = MAX_PUSH_BODY_BYTES / 2;
 
 /// Push everything due, then record the per-item results in the queue file.
 ///
-/// A request that fails ends the push. Its items stay queued, and only the
-/// server's own rejection of an item counts towards abandoning it.
+/// A request that fails ends the push, and its items stay queued. Only an item
+/// the server rejected, or one over its size limit, counts towards abandoning it.
 pub fn run(queue_path: &Path, server: &str, token: Option<&str>) -> Result<()> {
     let mut queue: SyncQueue = json_file::load(queue_path)?;
     let due = queue.build_push_request(Timestamp::now()).submissions;
@@ -30,32 +30,39 @@ pub fn run(queue_path: &Path, server: &str, token: Option<&str>) -> Result<()> {
     println!("pushing to {server}");
     let mut failure = None;
     for batch in batches(due)? {
-        let outcome: std::result::Result<PushResponse, http::RequestFailure> =
+        let body_bytes = serde_json::to_vec(&batch)?.len();
+        // servers answer 413 before reading the body, and that can reach the client as a lost connection
+        if body_bytes > MAX_PUSH_BODY_BYTES {
+            let message = format!(
+                "a submission of {body_bytes} bytes is over the server's limit of {MAX_PUSH_BODY_BYTES}"
+            );
+            for submission in &batch.submissions {
+                println!("  error {}: {message}", submission.id);
+                queue.mark_failed(submission.id, message.clone());
+            }
+            failure = Some(message);
+            continue;
+        }
+        let outcome: std::result::Result<PushResponse, String> =
             http::post(server, PUSH_PATH, token, &batch);
         match outcome {
             Ok(response) => {
                 report(&response);
                 queue.apply_push_response(&response);
             }
-            Err(error) => {
-                let too_large = error.status == Some(StatusCode::PAYLOAD_TOO_LARGE);
-                if let ([submission], true) = (batch.submissions.as_slice(), too_large) {
-                    queue.mark_failed(submission.id, error.to_string());
-                    failure = Some(error);
-                } else {
-                    for submission in &batch.submissions {
-                        queue.mark_unsent(submission.id, error.to_string());
-                    }
-                    failure = Some(error);
-                    break;
+            Err(message) => {
+                for submission in &batch.submissions {
+                    queue.mark_unsent(submission.id, message.clone());
                 }
+                failure = Some(message);
+                break;
             }
         }
         json_file::save(queue_path, &queue)?;
     }
     json_file::save(queue_path, &queue)?;
     summarize(&queue);
-    failure.map_or(Ok(()), |error| Err(error.into()))
+    failure.map_or(Ok(()), |message| Err(message.into()))
 }
 
 fn batches(submissions: Vec<Submission>) -> Result<Vec<PushRequest>> {

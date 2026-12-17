@@ -33,7 +33,7 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::middleware;
@@ -46,7 +46,8 @@ use uuid::Uuid;
 use collecta_core::form::Form;
 use collecta_core::submission::Submission;
 use collecta_core::sync_protocol::{
-    FormsPullResponse, PushItemResult, PushItemStatus, PushRequest, PushResponse,
+    FormsPullResponse, MAX_PUSH_BODY_BYTES, PushItemResult, PushItemStatus, PushRequest,
+    PushResponse,
 };
 use collecta_core::validation;
 
@@ -128,7 +129,10 @@ pub fn router(store: Store, config: Config) -> Router {
             "/api/v1/forms/{form_id}/grants/{user_id}",
             delete(revoke_grant),
         )
-        .route("/api/v1/sync/push", post(sync_push))
+        .route(
+            "/api/v1/sync/push",
+            post(sync_push).layer(DefaultBodyLimit::max(MAX_PUSH_BODY_BYTES)),
+        )
         .route_layer(middleware::from_fn(auth::require_write));
     // instance-wide counts, so there is no creator to compare against.
     let admin = Router::new()

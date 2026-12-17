@@ -585,6 +585,7 @@ fn a_submission_too_large_for_the_server_does_not_hold_up_the_others() {
     assert_eq!(item_status(&queue, small_id), SyncStatus::Synced);
     assert_eq!(item_status(&queue, too_large_id), SyncStatus::Failed);
     assert_eq!(queue.items()[0].retry_count, 1);
+    assert_eq!(server.pushed_ids(), [small_id]);
 }
 
 #[test]
