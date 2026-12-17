@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use crate::submission::FieldValue;
 
+pub const RELEVANT_COLUMN: &str = "relevant";
+
 /// A complete form definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Form {

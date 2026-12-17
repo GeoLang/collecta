@@ -80,7 +80,7 @@ pub async fn submit(
 
     let form = state
         .store
-        .get_form(parsed.form_id)
+        .get_form_at_version(parsed.form_id, parsed.form_version)
         .await?
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "unknown form"))?;
 

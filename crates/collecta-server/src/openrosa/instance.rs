@@ -37,6 +37,7 @@ pub enum InstanceError {
     TooLarge,
     /// The root element carries no parseable form `id` attribute.
     MissingFormId,
+    MissingFormVersion,
     /// No `meta/instanceID`; the protocol has no idempotency key without it.
     MissingInstanceId,
 }
@@ -52,6 +53,9 @@ impl std::fmt::Display for InstanceError {
             InstanceError::TooDeep => write!(f, "submission xml is nested too deeply"),
             InstanceError::TooLarge => write!(f, "submission xml has too many elements"),
             InstanceError::MissingFormId => write!(f, "submission xml has no form id attribute"),
+            InstanceError::MissingFormVersion => {
+                write!(f, "submission xml has no form version attribute")
+            }
             InstanceError::MissingInstanceId => {
                 write!(f, "submission xml has no meta/instanceID")
             }
@@ -82,11 +86,16 @@ impl Node {
     fn child(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|c| c.name == name)
     }
+
+    fn has_answer(&self) -> bool {
+        !self.text.trim().is_empty() || self.children.iter().any(Node::has_answer)
+    }
 }
 
 /// What the server needs out of one submission instance.
 pub struct Instance {
     pub form_id: Uuid,
+    pub form_version: u32,
     pub instance_id: String,
     pub root: Node,
 }
@@ -99,6 +108,10 @@ pub fn parse(xml: &[u8]) -> Result<Instance, InstanceError> {
         .attr("id")
         .and_then(|id| Uuid::parse_str(id.trim()).ok())
         .ok_or(InstanceError::MissingFormId)?;
+    let form_version = root
+        .attr("version")
+        .and_then(|version| version.trim().parse().ok())
+        .ok_or(InstanceError::MissingFormVersion)?;
 
     // the meta block is namespaced (orx:), and prefixes are already stripped.
     let instance_id = root
@@ -110,6 +123,7 @@ pub fn parse(xml: &[u8]) -> Result<Instance, InstanceError> {
 
     Ok(Instance {
         form_id,
+        form_version,
         instance_id,
         root,
     })
@@ -244,9 +258,8 @@ fn local_name(raw: &[u8]) -> String {
 
 /// Build a [`Submission`] by matching instance elements to form fields.
 ///
-/// Elements with no matching field are ignored rather than rejected: ODK adds
-/// metadata nodes of its own, and the validation engine would flag them as
-/// unknown fields. Values that do not fit their declared type are reported.
+/// Values that do not fit their declared type are reported, and so are answers
+/// to questions the form does not have.
 pub fn to_submission(
     instance: &Instance,
     form: &Form,
@@ -254,7 +267,7 @@ pub fn to_submission(
 ) -> (Submission, Vec<String>) {
     let mut submission = Submission::new(form.id, form.version);
     submission.collector_id = Some(collector_id.to_string());
-    let mut errors = Vec::new();
+    let mut errors = answers_without_a_field(&instance.root, &form.fields, form.version);
 
     for field in &form.fields {
         if field.field_type == FieldType::Repeat {
@@ -263,7 +276,11 @@ pub fn to_submission(
                 .children
                 .iter()
                 .filter(|node| node.name == field.name)
-                .map(|node| repeat_row(node, field, &mut errors))
+                .map(|node| {
+                    let children = field.children.as_deref().unwrap_or_default();
+                    errors.extend(answers_without_a_field(node, children, form.version));
+                    repeat_row(node, field, &mut errors)
+                })
                 .collect();
             if !rows.is_empty() {
                 submission.set_value(field.name.clone(), FieldValue::Repeat(rows));
@@ -281,6 +298,20 @@ pub fn to_submission(
 
     submission.complete();
     (submission, errors)
+}
+
+fn answers_without_a_field(node: &Node, fields: &[FormField], version: u32) -> Vec<String> {
+    node.children
+        .iter()
+        .filter(|child| child.name != "meta" && child.has_answer())
+        .filter(|child| fields.iter().all(|field| field.name != child.name))
+        .map(|child| {
+            format!(
+                "version {version} of this form has no field '{}'",
+                child.name
+            )
+        })
+        .collect()
 }
 
 fn repeat_row(

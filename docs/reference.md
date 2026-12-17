@@ -286,6 +286,11 @@ that is not a plain field name (`${last-saved#x}` included), and a `${...}` in
 `constraint_message`, which becomes the `jr:constraintMsg` attribute and cannot carry
 an `<output>` child.
 
+A submission is checked against the form version it names. The server keeps the last
+definition posted for each version, so raise `version` whenever a question is added,
+renamed or removed. An answer to a question that version does not have gets 400, and
+Collect keeps the submission on the device.
+
 `meta/instanceID` is the idempotency key. Collect splits a large submission across
 several POSTs, repeating the identical instance XML each time, so:
 
@@ -487,7 +492,7 @@ importer maps what it can and keeps the rest as metadata.
   comparison the model covers: `${field} = 'value'`, `${field} != 'value'`,
   `${field} > number`, `${field} < number`, `${field} != ''` and
   `selected(${field}, 'value')`. Anything longer, `>=` and `<=` included, is left
-  for Collect.
+  for Collect, and such a field is never refused for being unanswered.
 
 **Preserved as metadata, not evaluated:** raw `constraint` and `relevant`
 expressions, `constraint_message`, `choice_filter`, `appearance`, `calculation`, and

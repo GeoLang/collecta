@@ -14,15 +14,13 @@
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
-use collecta_core::form::{Condition, ConditionOp, FieldType, Form, FormField};
+use collecta_core::form::{Condition, ConditionOp, FieldType, Form, FormField, RELEVANT_COLUMN};
 use md5::{Digest, Md5};
 use quick_xml::Writer;
 use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
 
 /// Root element of the generated instance. Every nodeset path is rooted here.
 pub const INSTANCE_ROOT: &str = "data";
-
-const RELEVANT_COLUMN: &str = "relevant";
 
 const NS_XFORMS: &str = "http://www.w3.org/2002/xforms";
 const NS_XHTML: &str = "http://www.w3.org/1999/xhtml";

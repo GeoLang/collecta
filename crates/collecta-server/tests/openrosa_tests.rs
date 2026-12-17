@@ -966,6 +966,65 @@ async fn validation_failures_come_back_in_the_envelope() {
 }
 
 #[tokio::test]
+async fn an_instance_of_an_older_form_version_keeps_its_renamed_answer() {
+    let (app, mut form, store) = app_parts().await;
+    form.fields = vec![FormField::text("site", "Site").set_required()];
+    store
+        .insert_form(&form, FormWriter::system())
+        .await
+        .unwrap();
+    let filled_offline = instance_xml(
+        form.id,
+        "uuid:12121212-1212-1212-1212-121212121212",
+        "<site>Alpha</site>",
+    );
+
+    form.version = 2;
+    form.fields = vec![FormField::text("site_name", "Site").set_required()];
+    store
+        .insert_form(&form, FormWriter::system())
+        .await
+        .unwrap();
+
+    let resp = post_submission(&app, &[instance_part(&filled_offline)]).await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let stored = store.list_submissions(form.id).await.unwrap();
+    assert_eq!(stored[0].form_version, 1);
+    assert_eq!(
+        stored[0].values.get("site"),
+        Some(&FieldValue::Text("Alpha".into()))
+    );
+}
+
+#[tokio::test]
+async fn an_answer_to_a_question_the_form_does_not_have_is_refused() {
+    let (app, mut form, store) = app_parts().await;
+    let mut visits = FormField::text("visit", "Visits");
+    visits.field_type = FieldType::Repeat;
+    visits.children = Some(vec![FormField::text("note", "Note")]);
+    form.fields = vec![FormField::text("site", "Site"), visits];
+    store
+        .insert_form(&form, FormWriter::system())
+        .await
+        .unwrap();
+
+    for (instance_id, body, field) in [
+        ("uuid:a1", "<site_name>Alpha</site_name>", "site_name"),
+        ("uuid:a2", "<visit><remark>wet</remark></visit>", "remark"),
+    ] {
+        let xml = instance_xml(form.id, instance_id, body);
+        let resp = post_submission(&app, &[instance_part(&xml)]).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(body_string(resp).await.contains(field));
+    }
+    assert!(store.list_submissions(form.id).await.unwrap().is_empty());
+
+    let unanswered = instance_xml(form.id, "uuid:a3", "<site>Alpha</site><site_name/>");
+    let resp = post_submission(&app, &[instance_part(&unanswered)]).await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn xml_entity_expansion_is_refused() {
     let (app, form, store) = app_parts().await;
 

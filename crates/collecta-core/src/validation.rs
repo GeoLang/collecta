@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::error::Error;
-use crate::form::{ConstraintKind, FieldType, Form, FormField};
+use crate::form::{ConstraintKind, FieldType, Form, FormField, RELEVANT_COLUMN};
 use crate::submission::{FieldValue, Submission};
 
 /// Validate a submission against its form schema.
@@ -41,8 +41,11 @@ fn validate_field(
 
     let value = values.get(&field.name);
 
+    // collect evaluates every relevant expression on the device, also the ones with no Condition here.
+    let may_be_hidden = field.relevant.is_none() && field.metadata.contains_key(RELEVANT_COLUMN);
+
     // xforms scopes required to a question, so a repeat never fails this.
-    if field.required && field.field_type != FieldType::Repeat {
+    if field.required && !may_be_hidden && field.field_type != FieldType::Repeat {
         let is_empty = match value {
             None => true,
             Some(FieldValue::Null) => true,
@@ -534,6 +537,20 @@ mod tests {
 
         let errors = validate(&form, &sub);
         assert!(errors.is_empty(), "got: {errors:?}");
+    }
+
+    #[test]
+    fn test_required_field_with_an_unparsed_relevant_may_be_unanswered() {
+        let mut form = Form::new("Adults");
+        let mut licence = FormField::text("licence", "Licence").set_required();
+        licence
+            .metadata
+            .insert(RELEVANT_COLUMN.to_string(), "${age} >= 18".to_string());
+        form.add_field(licence);
+
+        let submission = Submission::new(form.id, form.version);
+
+        assert!(validate(&form, &submission).is_empty());
     }
 
     #[test]

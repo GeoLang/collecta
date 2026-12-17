@@ -320,7 +320,7 @@ async fn submit(
     record_submitter(&mut submission, &caller);
     let form = state
         .store
-        .get_form(form_id)
+        .get_form_at_version(form_id, submission.form_version)
         .await?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "form not found".to_string()))?;
 
@@ -538,7 +538,10 @@ async fn push_one(store: &Store, submission: &Submission) -> PushItemResult {
         eprintln!("error: storage error: {e}");
         error("storage error".to_string())
     };
-    let form = match store.get_form(submission.form_id).await {
+    let form = match store
+        .get_form_at_version(submission.form_id, submission.form_version)
+        .await
+    {
         Ok(Some(form)) => form,
         Ok(None) => return error(format!("unknown form {}", submission.form_id)),
         Err(e) => return storage_error(e),

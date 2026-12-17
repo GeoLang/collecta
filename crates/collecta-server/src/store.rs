@@ -145,6 +145,12 @@ impl Store {
                 updated_at TEXT NOT NULL DEFAULT '',
                 creator_id TEXT
             )",
+            "CREATE TABLE IF NOT EXISTS form_versions (
+                form_id TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                data TEXT NOT NULL,
+                PRIMARY KEY (form_id, version)
+            )",
             "CREATE TABLE IF NOT EXISTS submissions (
                 id TEXT PRIMARY KEY,
                 form_id TEXT NOT NULL,
@@ -191,7 +197,14 @@ impl Store {
         self.migrate_forms_creator_id().await?;
         self.migrate_forms_deleted_at().await?;
         self.migrate_forms_publish_target().await?;
-        self.migrate_submissions_instance_id().await
+        self.migrate_submissions_instance_id().await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO form_versions (form_id, version, data)
+             SELECT id, version, data FROM forms WHERE deleted_at IS NULL",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     // sqlite has no `ADD COLUMN IF NOT EXISTS`: run it and swallow only the
@@ -277,6 +290,7 @@ impl Store {
     /// ownership test still applies, so only its creator or an admin can.
     pub async fn insert_form(&self, form: &Form, writer: FormWriter) -> Result<bool, sqlx::Error> {
         let writer_id = writer.id.map(|id| id.to_string());
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "INSERT INTO forms (id, title, version, data, updated_at, creator_id)
              VALUES (?, ?, ?, ?, ?, ?)
@@ -296,9 +310,40 @@ impl Store {
         .bind(&writer_id)
         .bind(writer.overwrite_any)
         .bind(&writer_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(result.rows_affected() > 0)
+        if result.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT OR REPLACE INTO form_versions (form_id, version, data) VALUES (?, ?, ?)",
+        )
+        .bind(form.id.to_string())
+        .bind(form.version as i64)
+        .bind(encode_json(form))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn get_form_at_version(
+        &self,
+        id: Uuid,
+        version: u32,
+    ) -> Result<Option<Form>, sqlx::Error> {
+        // databases from before form_versions have only the current version of each form.
+        let row = sqlx::query(
+            "SELECT COALESCE(form_versions.data, forms.data) AS data FROM forms
+             LEFT JOIN form_versions
+                 ON form_versions.form_id = forms.id AND form_versions.version = ?
+             WHERE forms.id = ? AND forms.deleted_at IS NULL",
+        )
+        .bind(version as i64)
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(row_json))
     }
 
     /// The owner of a form, or `None` when there is no such form or it was
@@ -396,6 +441,7 @@ impl Store {
                 (SELECT id FROM submissions WHERE form_id = ?)",
             "DELETE FROM submissions WHERE form_id = ?",
             "DELETE FROM form_grants WHERE form_id = ?",
+            "DELETE FROM form_versions WHERE form_id = ?",
             "DELETE FROM published_submissions WHERE form_id = ?",
         ] {
             sqlx::query(statement)

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-17: a submission is checked against the form version it names, on
+  `/submission`, `POST /forms/{id}/submissions` and the sync push. The server keeps
+  every version from now on. A device with an older version got 201 and lost the
+  answer to a renamed question, or got 400 on every retry for a question added since.
+  An answer to a question the named version does not have gets 400 instead of being
+  dropped.
+- 2026-12-17: a required question whose `relevant` the server cannot evaluate, such as
+  `${age} >= 18`, may be unanswered. A submission that hid it got 400 on every retry.
 - Public docs audited against the code (2026-09-16): the README said `cargo test`
   runs 142, it runs 160. docs/index.html said `SyncQueue` keeps submissions on
   disk; the type holds them in memory and serializes, and `collecta-cli` is what

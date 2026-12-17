@@ -18,9 +18,8 @@ use std::io::{Cursor, Read, Seek};
 use calamine::{Data, Range, Reader, Xlsx};
 use collecta_core::form::{
     Choice, Condition, ConditionOp, Constraint, ConstraintKind, FieldType, Form, FormField,
+    RELEVANT_COLUMN,
 };
-
-const RELEVANT_COLUMN: &str = "relevant";
 
 const RELEVANT_OPERATORS: [(&str, ConditionOp); 4] = [
     ("!=", ConditionOp::NotEquals),
