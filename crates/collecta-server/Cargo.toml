@@ -17,7 +17,7 @@ jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"] }
 platform-auth = { git = "https://github.com/GeoLang/platform-crates.git", branch = "master" }
 # aws_lc_rs, not rust_crypto: rust_crypto pulls rsa 0.9 (RUSTSEC-2023-0071)
-jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 argon2 = "0.6"
 # openrosa: xml read/write, basic-auth decode, protocol-mandated form hash.
 # base64 version matches what jsonwebtoken already locks.

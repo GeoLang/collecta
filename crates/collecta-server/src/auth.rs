@@ -121,7 +121,7 @@ pub fn create_jwt(user: &UserRecord, secret: &str) -> Result<String, jsonwebtoke
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
+        &EncodingKey::from_secret(secret.as_bytes())?,
     )
 }
 

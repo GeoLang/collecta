@@ -101,7 +101,7 @@ async fn data_endpoints_require_valid_token() {
             exp: (Timestamp::now() - SignedDuration::from_hours(2)).as_second() as usize,
             role: "admin".to_string(),
         },
-        &jsonwebtoken::EncodingKey::from_secret(TEST_SECRET.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(TEST_SECRET.as_bytes()).unwrap(),
     )
     .unwrap();
     let forged = jsonwebtoken::encode(
@@ -111,7 +111,7 @@ async fn data_endpoints_require_valid_token() {
             exp: (Timestamp::now() + SignedDuration::from_hours(2)).as_second() as usize,
             role: "admin".to_string(),
         },
-        &jsonwebtoken::EncodingKey::from_secret(b"attacker-controlled-secret-0123456789"),
+        &jsonwebtoken::EncodingKey::from_secret(b"attacker-controlled-secret-0123456789").unwrap(),
     )
     .unwrap();
 
@@ -152,7 +152,7 @@ fn signed_claims(claims: &serde_json::Value) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         claims,
-        &jsonwebtoken::EncodingKey::from_secret(TEST_SECRET.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(TEST_SECRET.as_bytes()).unwrap(),
     )
     .unwrap()
 }
