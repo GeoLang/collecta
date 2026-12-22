@@ -203,6 +203,25 @@ fn xform_rewrites_field_references_to_xpath() {
 }
 
 #[test]
+fn xform_keeps_line_breaks_in_a_constraint_message() {
+    let mut form = Form::new("Line breaks");
+    let mut field = FormField::text("age", "Age");
+    let message = "Must be 1-119.\nAsk again.";
+    field
+        .metadata
+        .insert("constraint_message".into(), message.into());
+    form.add_field(field);
+
+    let doc = parse(&xform::render(&form).unwrap());
+    assert_eq!(
+        bind_for(&doc, "/data/age")
+            .attr("jr:constraintMsg")
+            .as_deref(),
+        Some(message)
+    );
+}
+
+#[test]
 fn xform_renders_relevant_from_a_condition_the_form_model_carries() {
     let mut form = Form::new("Conditions");
     form.add_field(FormField::text("consent", "Consent given"));
@@ -1998,18 +2017,16 @@ fn parse(xml: &str) -> Vec<Element> {
             }
             Event::Text(t) => {
                 if let Some(&index) = open.last() {
-                    let text = t.xml10_content().expect("text decodes");
-                    elements[index].text.push_str(&text);
+                    elements[index].text.push_str(&t.xml10_content());
                 }
             }
             // quick-xml surfaces entity references as their own events.
             Event::GeneralRef(r) => {
                 if let Some(&index) = open.last() {
-                    let name = r.decode().expect("reference decodes").into_owned();
-                    let resolved = quick_xml::escape::resolve_xml_entity(&name)
+                    let resolved = quick_xml::escape::resolve_xml_entity(&r)
                         .map(str::to_string)
                         .or_else(|| r.resolve_char_ref().ok().flatten().map(String::from))
-                        .unwrap_or_else(|| panic!("unexpected entity &{name};"));
+                        .unwrap_or_else(|| panic!("unexpected entity &{};", &*r));
                     elements[index].text.push_str(&resolved);
                 }
             }
@@ -2020,16 +2037,15 @@ fn parse(xml: &str) -> Vec<Element> {
 }
 
 fn element_from(e: &quick_xml::events::BytesStart) -> Element {
-    let attributes = e.attributes();
-    let decoder = attributes.decoder();
     Element {
-        name: String::from_utf8(e.name().as_ref().to_vec()).unwrap(),
-        attrs: attributes
+        name: e.name().as_ref().to_string(),
+        attrs: e
+            .attributes()
             .map(|a| {
                 let a = a.expect("attribute parses");
                 (
-                    String::from_utf8(a.key.as_ref().to_vec()).unwrap(),
-                    a.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, decoder)
+                    a.key.as_ref().to_string(),
+                    a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .expect("attribute unescapes")
                         .into_owned(),
                 )

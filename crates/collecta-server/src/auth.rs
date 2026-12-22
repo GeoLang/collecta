@@ -8,8 +8,8 @@
 use std::sync::LazyLock;
 
 use argon2::Argon2;
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -93,9 +93,8 @@ pub struct TokenResponse {
 }
 
 pub fn hash_password(password: &str) -> String {
-    let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .expect("argon2 hashing cannot fail with default params")
         .to_string()
 }
@@ -251,4 +250,16 @@ pub async fn login(
     let token =
         create_jwt(&user, &state.jwt_secret).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(TokenResponse { token }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hash_made_by_argon2_0_5_still_verifies() {
+        let stored = "$argon2id$v=19$m=19456,t=2,p=1$ZH6BcSQOECqrIhi1VcWZ4w$xNVwTa4Wnsswn1gB0lQJztLByiJV++zbg3J05kiTOxU";
+        assert!(verify_password("correct horse battery staple", stored));
+        assert!(!verify_password("correct horse battery stapler", stored));
+    }
 }

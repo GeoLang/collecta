@@ -184,32 +184,22 @@ fn parse_tree(xml: &[u8]) -> Result<Node, InstanceError> {
             }
             Event::Text(t) => {
                 if let Some(node) = stack.last_mut() {
-                    let text = t
-                        .xml10_content()
-                        .map_err(|e| InstanceError::Malformed(e.to_string()))?;
-                    node.text.push_str(&text);
+                    node.text.push_str(&t.xml10_content());
                 }
             }
             Event::CData(c) => {
                 if let Some(node) = stack.last_mut() {
-                    let text = c
-                        .decode()
-                        .map_err(|e| InstanceError::Malformed(e.to_string()))?;
-                    node.text.push_str(&text);
+                    node.text.push_str(&c);
                 }
             }
             // the entity-expansion gate: predefined names and char refs only.
             Event::GeneralRef(r) => {
-                let name = r
-                    .decode()
-                    .map_err(|e| InstanceError::Malformed(e.to_string()))?
-                    .into_owned();
-                let resolved = match resolve_xml_entity(&name) {
+                let resolved = match resolve_xml_entity(&r) {
                     Some(text) => text.to_string(),
                     None => r
                         .resolve_char_ref()
                         .map_err(|e| InstanceError::Malformed(e.to_string()))?
-                        .ok_or(InstanceError::UnknownEntity(name))?
+                        .ok_or_else(|| InstanceError::UnknownEntity(r.to_string()))?
                         .to_string(),
                 };
                 if let Some(node) = stack.last_mut() {
@@ -232,12 +222,10 @@ fn node_from(e: &quick_xml::events::BytesStart) -> Result<Node, InstanceError> {
         name: local_name(e.name().as_ref()),
         ..Node::default()
     };
-    let attributes = e.attributes();
-    let decoder = attributes.decoder();
-    for attribute in attributes {
+    for attribute in e.attributes() {
         let attribute = attribute.map_err(|e| InstanceError::Malformed(e.to_string()))?;
         let value = attribute
-            .decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, decoder)
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|e| InstanceError::Malformed(e.to_string()))?;
         node.attrs
             .push((local_name(attribute.key.as_ref()), value.into_owned()));
@@ -247,11 +235,10 @@ fn node_from(e: &quick_xml::events::BytesStart) -> Result<Node, InstanceError> {
 
 /// Drop any namespace prefix: the instance uses `orx:` for meta, and callers
 /// only ever match on local names.
-fn local_name(raw: &[u8]) -> String {
-    let name = String::from_utf8_lossy(raw);
+fn local_name(name: &str) -> String {
     match name.rsplit_once(':') {
         Some((_, local)) => local.to_string(),
-        None => name.into_owned(),
+        None => name.to_string(),
     }
 }
 

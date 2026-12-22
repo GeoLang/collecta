@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-21: a line break in a form's `constraint_message` reaches ODK Collect. The XForm
+  attribute had it unescaped, which an XML parser turns into a space.
 - 2026-12-17: one submission Ptolemy refuses no longer stops a form from publishing. The
   others are published and the answer lists the refused ones with the reason, where every
   publish ended in a 502 that named none. Batches stay under Ptolemy's 2 MB limit.
