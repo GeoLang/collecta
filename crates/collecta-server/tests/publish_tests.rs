@@ -9,6 +9,8 @@ use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use collecta_core::form::{FieldType, Form, FormField};
 use collecta_core::submission::{FieldValue, GeoPoint, Submission};
 use collecta_server::auth::{TokenResponse, hash_password};
@@ -407,6 +409,10 @@ async fn first_publish_creates_the_dataset_schema_and_branch() {
                 { "name": "condition", "field_type": "string", "required": false },
                 { "name": "hazards", "field_type": "array", "required": false },
                 { "name": "photo", "field_type": "string", "required": false },
+                { "name": "location_altitude", "field_type": "float", "required": false },
+                { "name": "location_accuracy", "field_type": "float", "required": false },
+                { "name": "device_altitude", "field_type": "float", "required": false },
+                { "name": "device_accuracy", "field_type": "float", "required": false },
             ]
         })
     );
@@ -759,6 +765,141 @@ async fn a_form_without_a_geometry_field_publishes_device_locations() {
         operations[0]["geometry_wkb_hex"],
         json!("0101000000000000000000c0bf0000000000c04940")
     );
+}
+
+#[tokio::test]
+async fn an_odk_geopoint_publishes_its_altitude_and_accuracy() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    for geopoint in ["51.5 -0.12 35.2 0.014", "51.5 -0.12 35.2", "51.5 -0.12"] {
+        submit_odk_location(&harness.app, form.id, geopoint).await;
+    }
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let commits = ptolemy.commits();
+    let mut measurements: Vec<(Option<f64>, Option<f64>)> = commits[0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|operation| {
+            let properties = operation["properties"].as_object().unwrap();
+            assert!(!properties.contains_key("device_altitude"));
+            let number = |name: &str| properties.get(name).map(|value| value.as_f64().unwrap());
+            (number("location_altitude"), number("location_accuracy"))
+        })
+        .collect();
+    measurements.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    assert_eq!(
+        measurements,
+        vec![(Some(35.2), Some(0.014)), (Some(35.2), None), (None, None)]
+    );
+}
+
+async fn submit_odk_location(app: &Router, form_id: Uuid, geopoint: &str) {
+    let instance_id = Uuid::new_v4();
+    let body = format!(
+        "--part\r\n\
+         Content-Disposition: form-data; name=\"xml_submission_file\"; filename=\"a.xml\"\r\n\
+         Content-Type: text/xml\r\n\r\n\
+         <data id=\"{form_id}\" version=\"1\"><location>{geopoint}</location>\
+         <meta xmlns=\"http://openrosa.org/xforms\">\
+         <instanceID>uuid:{instance_id}</instanceID></meta></data>\r\n--part--\r\n"
+    );
+    let credentials = BASE64.encode(format!("{OWNER_EMAIL}:{TEST_PASSWORD}"));
+    let request = Request::builder()
+        .method("POST")
+        .uri("/submission")
+        .header("Authorization", format!("Basic {credentials}"))
+        .header("content-type", "multipart/form-data; boundary=part")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn a_device_location_publishes_its_altitude_and_accuracy() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    let mut submission = Submission::new(form.id, form.version);
+    submission.device_location = Some(GeoPoint {
+        latitude: 51.5,
+        longitude: -0.12,
+        altitude: Some(35.2),
+        accuracy: Some(4.5),
+    });
+    submission.complete();
+    store_submission(&harness, &submission).await;
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let commits = ptolemy.commits();
+    let properties = commits[0]["operations"][0]["properties"]
+        .as_object()
+        .unwrap();
+    assert_eq!(properties["device_altitude"], json!(35.2));
+    assert_eq!(properties["device_accuracy"], json!(4.5));
+    assert!(!properties.contains_key("location_altitude"));
+    assert!(!properties.contains_key("location_accuracy"));
+}
+
+#[tokio::test]
+async fn an_answer_named_like_a_measurement_is_published_unchanged() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let mut form = inspection_form();
+    form.add_field(field("location_accuracy", FieldType::Text));
+    store_form(&harness, &form).await;
+    let mut answered = Submission::new(form.id, form.version);
+    answered.set_value(
+        "location",
+        FieldValue::GeoPoint(GeoPoint {
+            latitude: 51.5,
+            longitude: -0.12,
+            altitude: None,
+            accuracy: Some(4.5),
+        }),
+    );
+    let mut unanswered = answered.clone();
+    unanswered.id = Uuid::new_v4();
+    answered.set_value("location_accuracy", FieldValue::Text("poor".to_string()));
+    for submission in [&mut answered, &mut unanswered] {
+        submission.complete();
+        store_submission(&harness, submission).await;
+    }
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let schema = ptolemy.body_of(
+        "PUT",
+        &format!("/api/v1/datasets/{}/schema", ptolemy.state.dataset_id),
+    );
+    let declared: Vec<&Value> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|declared| declared["name"] == "location_accuracy")
+        .collect();
+    assert_eq!(
+        declared,
+        vec![&json!({ "name": "location_accuracy", "field_type": "string", "required": false })]
+    );
+    for operation in ptolemy.commits()[0]["operations"].as_array().unwrap() {
+        let accuracy = operation["properties"].get("location_accuracy");
+        if operation["feature_id"] == json!(answered.id) {
+            assert_eq!(accuracy, Some(&json!("poor")));
+        } else {
+            assert_eq!(accuracy, None);
+        }
+    }
 }
 
 #[tokio::test]

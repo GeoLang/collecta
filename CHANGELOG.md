@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 2026-12-22: a published point has its height and accuracy in metres, as
+  `<field>_altitude` and `<field>_accuracy` for a `geopoint` field and `device_altitude`
+  and `device_accuracy` for `device_location`. The dataset's schema has them as floats.
+
 ### Fixed
 - 2026-12-21: a line break in a form's `constraint_message` reaches ODK Collect. The XForm
   attribute had it unescaped, which an XML parser turns into a space.

@@ -237,6 +237,12 @@ Each feature is one submission:
 - its properties are the other field values keyed by field name, plus `submission_id`,
   `collector_id` and `completed_at`. Attachments become absolute download URLs built from
   `COLLECTA_BASE_URL`, so the bytes stay here and the feature points at them
+- the height and accuracy of a point are properties in metres: `<field>_altitude` and
+  `<field>_accuracy` when the geometry is a `geopoint` field's value, `device_altitude`
+  and `device_accuracy` when it is `device_location`. One the device did not send is left
+  out. A form field with the same name replaces it. ODK Collect
+  [sends accuracy 0](https://docs.getodk.org/form-question-types/) for a point placed by
+  hand or by a mock location provider, so 0 is not a precise fix
 
 Features are committed in batches of up to 500 and 2 MB, and each batch is recorded as
 published the moment Ptolemy accepts it. A publish that dies half way therefore leaves the

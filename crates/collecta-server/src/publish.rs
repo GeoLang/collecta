@@ -66,6 +66,8 @@ const SUBMISSION_ID_PROPERTY: &str = "submission_id";
 const COLLECTOR_ID_PROPERTY: &str = "collector_id";
 const COMPLETED_AT_PROPERTY: &str = "completed_at";
 
+const DEVICE_LOCATION_NAME: &str = "device";
+
 /// ptolemy's attribute type names.
 const ATTRIBUTE_STRING: &str = "string";
 const ATTRIBUTE_INTEGER: &str = "integer";
@@ -466,6 +468,19 @@ fn dataset_geometry_type(form: &Form) -> &'static str {
 }
 
 fn schema_fields(form: &Form) -> Vec<SchemaField> {
+    let geopoint_name = geometry_field(form)
+        .filter(|field| matches!(field.field_type, FieldType::GeoPoint))
+        .map(|field| field.name.as_str());
+    let measurement_fields = geopoint_name
+        .into_iter()
+        .chain([DEVICE_LOCATION_NAME])
+        .flat_map(|point_name| [altitude_property(point_name), accuracy_property(point_name)])
+        .filter(|name| !has_field(form, name))
+        .map(|name| SchemaField {
+            name,
+            field_type: ATTRIBUTE_FLOAT,
+            required: false,
+        });
     form.fields
         .iter()
         .filter_map(|field| {
@@ -476,7 +491,20 @@ fn schema_fields(form: &Form) -> Vec<SchemaField> {
                 required: false,
             })
         })
+        .chain(measurement_fields)
         .collect()
+}
+
+fn altitude_property(point_name: &str) -> String {
+    format!("{point_name}_altitude")
+}
+
+fn accuracy_property(point_name: &str) -> String {
+    format!("{point_name}_accuracy")
+}
+
+fn has_field(form: &Form, name: &str) -> bool {
+    form.fields.iter().any(|field| field.name == name)
 }
 
 /// The ptolemy attribute type a field's values arrive as, or `None` for the
@@ -500,18 +528,50 @@ fn insert_operation(
     submission: &Submission,
     base_url: Option<&str>,
 ) -> Option<InsertOperation> {
+    let geometry = feature_geometry(form, submission)?;
+    let mut properties = geometry.measurements;
+    properties.extend(feature_properties(submission, base_url));
     Some(InsertOperation {
         feature_id: submission.id,
-        geometry_wkb_hex: feature_geometry(form, submission)?,
-        properties: feature_properties(submission, base_url),
+        geometry_wkb_hex: geometry.wkb_hex,
+        properties,
     })
 }
 
-fn feature_geometry(form: &Form, submission: &Submission) -> Option<String> {
-    let from_field = geometry_field(form)
-        .and_then(|field| submission.values.get(&field.name))
-        .and_then(geometry_wkb_hex);
-    from_field.or_else(|| submission.device_location.as_ref().map(point_wkb_hex))
+struct FeatureGeometry {
+    wkb_hex: String,
+    measurements: Map<String, Value>,
+}
+
+fn feature_geometry(form: &Form, submission: &Submission) -> Option<FeatureGeometry> {
+    let from_field = geometry_field(form).and_then(|field| {
+        let value = submission.values.get(&field.name)?;
+        Some(FeatureGeometry {
+            wkb_hex: geometry_wkb_hex(value)?,
+            measurements: match value {
+                FieldValue::GeoPoint(point) => point_measurements(form, &field.name, point),
+                _ => Map::new(),
+            },
+        })
+    });
+    from_field.or_else(|| {
+        let point = submission.device_location.as_ref()?;
+        Some(FeatureGeometry {
+            wkb_hex: point_wkb_hex(point),
+            measurements: point_measurements(form, DEVICE_LOCATION_NAME, point),
+        })
+    })
+}
+
+fn point_measurements(form: &Form, point_name: &str, point: &GeoPoint) -> Map<String, Value> {
+    [
+        (altitude_property(point_name), point.altitude),
+        (accuracy_property(point_name), point.accuracy),
+    ]
+    .into_iter()
+    .filter(|(name, _)| !has_field(form, name))
+    .filter_map(|(name, metres)| Some((name, Value::from(metres?))))
+    .collect()
 }
 
 fn geometry_wkb_hex(value: &FieldValue) -> Option<String> {
