@@ -226,19 +226,27 @@ async fn a_token_carrying_aud_is_refused() {
 }
 
 #[tokio::test]
-async fn a_blank_secret_refuses_the_tokens_its_own_login_signs() {
-    let app = router(
-        seeded_store(":memory:").await,
-        Config::new(
-            " ".repeat(32),
-            std::env::temp_dir().join("collecta-tests-unused"),
-        ),
+async fn a_blank_or_short_secret_refuses_to_build_the_router() {
+    let store = seeded_store(":memory:").await;
+    let refusal = |secret: &str| {
+        let config = Config::new(secret, std::env::temp_dir().join("collecta-tests-unused"));
+        let store = store.clone();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router(store, config)))
+            .err()
+            .map(|panic| *panic.downcast::<String>().unwrap())
+    };
+
+    for blank in ["", " ".repeat(32).as_str()] {
+        assert_eq!(
+            refusal(blank).as_deref(),
+            Some("COLLECTA_JWT_SECRET is empty or only whitespace")
+        );
+    }
+    assert_eq!(
+        refusal(&"s".repeat(31)).as_deref(),
+        Some("COLLECTA_JWT_SECRET is 31 bytes, need at least 32")
     );
-
-    let token = login(&app, TEST_EMAIL, TEST_PASSWORD).await;
-
-    let resp = app.oneshot(get("/api/v1/forms", &token)).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refusal(&"s".repeat(32)), None);
 }
 
 #[tokio::test]

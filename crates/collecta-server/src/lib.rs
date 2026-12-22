@@ -54,6 +54,8 @@ use collecta_core::validation;
 use auth::Caller;
 use store::{FormOwner, FormWriter, Store};
 
+const JWT_SECRET_VARIABLE: &str = "COLLECTA_JWT_SECRET";
+
 /// Server settings that are not the database.
 pub struct Config {
     /// HS256 signing secret for the JSON API's JWTs. Must be 32+ bytes.
@@ -93,13 +95,11 @@ pub struct AppState {
 
 /// Build the router over an already-open [`Store`].
 ///
-/// Panics if the JWT secret is shorter than 32 bytes: HS256 with a short
-/// secret is brute-forceable, and this is the single construction path.
+/// Panics if the JWT secret is blank or shorter than 32 bytes: HS256 with a
+/// short secret is brute-forceable, and this is the single construction path.
 pub fn router(store: Store, config: Config) -> Router {
-    assert!(
-        config.jwt_secret.len() >= 32,
-        "jwt secret must be at least 32 bytes"
-    );
+    platform_auth::check_signing_secret(JWT_SECRET_VARIABLE, &config.jwt_secret)
+        .unwrap_or_else(|error| panic!("{error}"));
     let state = AppState {
         store,
         jwt_secret: Arc::from(config.jwt_secret.as_str()),
@@ -165,15 +165,12 @@ pub async fn app() -> Router {
     router(store, config_from_env())
 }
 
-/// Read [`Config`] from the environment. Panics when the JWT secret is absent
-/// or empty: there is no unauthenticated fallback mode, and compose-style
-/// `${VAR:-}` interpolation hands an unset variable through as empty.
+/// Read [`Config`] from the environment. Panics when the JWT secret is absent:
+/// there is no unauthenticated fallback mode.
 pub fn config_from_env() -> Config {
     Config {
-        jwt_secret: std::env::var("COLLECTA_JWT_SECRET")
-            .ok()
-            .filter(|secret| !secret.is_empty())
-            .expect("COLLECTA_JWT_SECRET must be set (32+ random bytes)"),
+        jwt_secret: std::env::var(JWT_SECRET_VARIABLE)
+            .unwrap_or_else(|_| panic!("{JWT_SECRET_VARIABLE} must be set (32+ random bytes)")),
         data_dir: std::env::var("COLLECTA_DATA_DIR")
             .unwrap_or_else(|_| "./collecta-data".to_string())
             .into(),

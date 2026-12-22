@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `device_accuracy` for `device_location`. The dataset's schema has them as floats.
 
 ### Fixed
+- 2026-12-22: the server refuses to start when `COLLECTA_JWT_SECRET` is only
+  whitespace. It started, and refused every token its login route signed.
 - 2026-12-21: a line break in a form's `constraint_message` reaches ODK Collect. The XForm
   attribute had it unescaped, which an XML parser turns into a space.
 - 2026-12-17: one submission Ptolemy refuses no longer stops a form from publishing. The

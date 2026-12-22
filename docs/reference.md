@@ -339,10 +339,8 @@ with argon2id, and tokens are HS256 JWTs signed with `COLLECTA_JWT_SECRET`, with
 `sub`, `exp` and `role` and a 24 hour expiry. `sub` has to be a UUID.
 
 The shared `platform-auth` crate checks each token. A token carrying `aud`, `token_use`,
-`agora_use` or `geolang_use` gets 401, even with a null value, and so does a tool token. A
-`COLLECTA_JWT_SECRET` of only whitespace refuses every token, including the ones the login
-route signs with it. The OpenRosa routes use Basic credentials, so none of this applies to
-them.
+`agora_use` or `geolang_use` gets 401, even with a null value, and so does a tool token.
+The OpenRosa routes use Basic credentials, so none of this applies to them.
 
 Every account has one of three roles, and the same roles apply over the OpenRosa
 routes:
@@ -471,8 +469,8 @@ Environment variables:
   on disk
 - `COLLECTA_ADDR`: listen address, default `0.0.0.0:3000`
 - `COLLECTA_JWT_SECRET`: JWT signing secret, required, at least 32 bytes
-  (`openssl rand -hex 32`). The server refuses to start without it, and an empty
-  value counts as unset
+  (`openssl rand -hex 32`). The server refuses to start when it is unset, blank or
+  shorter
 - `COLLECTA_DATA_DIR`: root for attachment files, default `./collecta-data`
 - `COLLECTA_BASE_URL`: absolute origin advertised in OpenRosa `downloadUrl`s, for
   example `https://collect.example.org`. Unset, it is derived from each request's
