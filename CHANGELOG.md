@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Added
 - 2026-12-22: a published point has its height and accuracy in metres, as
   `<field>_altitude` and `<field>_accuracy` for a `geopoint` field and `device_altitude`
