@@ -21,7 +21,7 @@ use axum::Extension;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -142,15 +142,37 @@ pub async fn publish(
             };
             // the schema goes on before any feature, since ptolemy validates a
             // commit against it
-            ptolemy.set_schema(dataset_id, &form).await?;
+            let schema = DatasetSchema {
+                fields: schema_fields(&form),
+                geometry_rules: None,
+            };
+            if let Write::Refused(reason) = ptolemy.set_schema(dataset_id, &schema).await? {
+                return Err(PublishError(
+                    StatusCode::BAD_GATEWAY,
+                    format!("ptolemy refused the schema of dataset {dataset_id} with {reason}"),
+                ));
+            }
             let target = PublishTarget {
                 dataset_id,
                 branch_id: ptolemy.branch(dataset_id, &author).await?,
+                schema_version: Some(form.version),
             };
             state.store.set_publish_target(form_id, target).await?;
             target
         }
     };
+
+    let mut schema_conflicts = Vec::new();
+    if target.schema_version != Some(form.version) {
+        schema_conflicts = ptolemy.update_schema(target.dataset_id, &form).await?;
+        if schema_conflicts.is_empty() {
+            let updated = PublishTarget {
+                schema_version: Some(form.version),
+                ..target
+            };
+            state.store.set_publish_target(form_id, updated).await?;
+        }
+    }
 
     let submissions = state.store.unpublished_submissions(form_id).await?;
     let mut batches: Vec<Vec<InsertOperation>> = Vec::new();
@@ -213,13 +235,13 @@ pub async fn publish(
                 )
                 .await?;
             match (commit, batch) {
-                (Commit::Accepted, _) => {
+                (Write::Accepted, _) => {
                     let ids: Vec<Uuid> =
                         batch.iter().map(|operation| operation.feature_id).collect();
                     state.store.record_published(form_id, &ids).await?;
                     published += batch.len();
                 }
-                (Commit::Refused(reason), [operation]) => {
+                (Write::Refused(reason), [operation]) => {
                     let submission_id = operation.feature_id;
                     state.store.record_refused(form_id, submission_id).await?;
                     refused.push(RefusedSubmission {
@@ -227,7 +249,7 @@ pub async fn publish(
                         reason,
                     });
                 }
-                (Commit::Refused(_), _) => to_split.push(batch),
+                (Write::Refused(_), _) => to_split.push(batch),
             }
         }
         if splits == MAX_SPLITS_PER_PUBLISH {
@@ -244,6 +266,7 @@ pub async fn publish(
         branch_id: target.branch_id,
         published,
         skipped,
+        schema_conflicts,
         refused,
         not_tried: NonZeroUsize::new(to_split.iter().map(|batch| batch.len()).sum()),
         total_published: state.store.published_count(form_id).await?,
@@ -257,6 +280,8 @@ pub struct PublishResponse {
     published: usize,
     skipped: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    schema_conflicts: Vec<SchemaConflict>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     refused: Vec<RefusedSubmission>,
     #[serde(skip_serializing_if = "Option::is_none")]
     not_tried: Option<NonZeroUsize>,
@@ -269,7 +294,43 @@ struct RefusedSubmission {
     reason: String,
 }
 
-enum Commit {
+#[derive(Serialize)]
+struct SchemaConflict {
+    field: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_type: Option<String>,
+    new_type: String,
+    message: String,
+    reason: String,
+}
+
+impl SchemaConflict {
+    fn new(schema: &DatasetSchema, refused: &SchemaField, reason: &str) -> Self {
+        let field = refused.name.clone();
+        let new_type = refused.field_type.clone();
+        let old_type = schema.field(&field).map(|kept| kept.field_type.clone());
+        let kept = match &old_type {
+            Some(old_type) => format!(
+                "'{field}' stays {old_type} in the dataset, since what is published there does not fit {new_type}."
+            ),
+            None => format!(
+                "'{field}' is not in the dataset's schema, since what is published there does not fit {new_type}."
+            ),
+        };
+        SchemaConflict {
+            message: format!(
+                "{kept} Add a field with a new name to the form for {new_type} answers."
+            ),
+            // ptolemy answers one line for every stored feature that does not fit
+            reason: reason.lines().next().unwrap_or_default().to_string(),
+            field,
+            old_type,
+            new_type,
+        }
+    }
+}
+
+enum Write {
     Accepted,
     Refused(String),
 }
@@ -321,15 +382,63 @@ impl Ptolemy {
         id_of(&route, &created)
     }
 
-    async fn set_schema(&self, dataset_id: Uuid, form: &Form) -> Result<(), PublishError> {
-        self.put(
-            &format!("{PTOLEMY_API}/datasets/{dataset_id}/schema"),
-            &SchemaBody {
-                fields: schema_fields(form),
-            },
-        )
-        .await
-        .map(drop)
+    async fn set_schema(
+        &self,
+        dataset_id: Uuid,
+        schema: &DatasetSchema,
+    ) -> Result<Write, PublishError> {
+        let route = schema_route(dataset_id);
+        let sent = self
+            .client
+            .put(format!("{}{route}", self.base))
+            .bearer_auth(&self.token)
+            .json(schema)
+            .send()
+            .await;
+        // ptolemy answers 409 when a stored feature does not fit the schema
+        self.read_write(&route, sent, &[StatusCode::CONFLICT]).await
+    }
+
+    async fn update_schema(
+        &self,
+        dataset_id: Uuid,
+        form: &Form,
+    ) -> Result<Vec<SchemaConflict>, PublishError> {
+        let route = schema_route(dataset_id);
+        let mut schema: DatasetSchema =
+            serde_json::from_value(self.get(&route).await?).map_err(|error| {
+                PublishError(
+                    StatusCode::BAD_GATEWAY,
+                    format!("ptolemy answered {route} with no schema: {error}"),
+                )
+            })?;
+        let changes: Vec<SchemaField> = schema_fields(form)
+            .into_iter()
+            .filter(|wanted| {
+                schema
+                    .field(&wanted.name)
+                    .is_none_or(|current| !takes_values_of(&current.field_type, &wanted.field_type))
+            })
+            .collect();
+        let mut conflicts = Vec::new();
+        let mut to_send: Vec<&[SchemaField]> = Vec::new();
+        if !changes.is_empty() {
+            to_send.push(&changes);
+        }
+        while let Some(group) = to_send.pop() {
+            let changed = schema.with(group);
+            match (self.set_schema(dataset_id, &changed).await?, group) {
+                (Write::Accepted, _) => schema = changed,
+                (Write::Refused(reason), [refused]) => {
+                    conflicts.push(SchemaConflict::new(&schema, refused, &reason));
+                }
+                (Write::Refused(_), _) => {
+                    let (first, second) = group.split_at(group.len() / 2);
+                    to_send.extend([second, first]);
+                }
+            }
+        }
+        Ok(conflicts)
     }
 
     /// The dataset's `main` branch, created when it has none. A dataset ptolemy
@@ -358,19 +467,15 @@ impl Ptolemy {
         message: &str,
         author: &str,
         operations: &[InsertOperation],
-    ) -> Result<Commit, PublishError> {
+    ) -> Result<Write, PublishError> {
         let route = format!("{PTOLEMY_API}/branches/{branch_id}/commit");
         let body = CommitBody {
             message,
             author,
             operations,
         };
-        match self.send_post(&route, &body).await {
-            Ok(response) if CONTENT_REFUSALS.contains(&response.status()) => {
-                Ok(Commit::Refused(failure_text(response).await))
-            }
-            sent => self.read(&route, sent).await.map(|_| Commit::Accepted),
-        }
+        let sent = self.send_post(&route, &body).await;
+        self.read_write(&route, sent, &CONTENT_REFUSALS).await
     }
 
     async fn get(&self, route: &str) -> Result<Value, PublishError> {
@@ -401,15 +506,18 @@ impl Ptolemy {
             .await
     }
 
-    async fn put<T: Serialize>(&self, route: &str, body: &T) -> Result<Value, PublishError> {
-        let sent = self
-            .client
-            .put(format!("{}{route}", self.base))
-            .bearer_auth(&self.token)
-            .json(body)
-            .send()
-            .await;
-        self.read(route, sent).await
+    async fn read_write(
+        &self,
+        route: &str,
+        sent: reqwest::Result<reqwest::Response>,
+        refusals: &[StatusCode],
+    ) -> Result<Write, PublishError> {
+        match sent {
+            Ok(response) if refusals.contains(&response.status()) => {
+                Ok(Write::Refused(failure_text(response).await))
+            }
+            sent => self.read(route, sent).await.map(|_| Write::Accepted),
+        }
     }
 
     /// The answer's json, or the error the status says it is. A refused token is
@@ -443,6 +551,10 @@ impl Ptolemy {
         // a PUT answers with a status and no body, which is not an error here
         Ok(response.json().await.unwrap_or(Value::Null))
     }
+}
+
+fn schema_route(dataset_id: Uuid) -> String {
+    format!("{PTOLEMY_API}/datasets/{dataset_id}/schema")
 }
 
 async fn failure_text(response: reqwest::Response) -> String {
@@ -507,17 +619,19 @@ fn schema_fields(form: &Form) -> Vec<SchemaField> {
         .filter(|name| !has_field(form, name))
         .map(|name| SchemaField {
             name,
-            field_type: ATTRIBUTE_FLOAT,
+            field_type: ATTRIBUTE_FLOAT.to_string(),
             required: false,
+            other_attributes: Map::new(),
         });
     form.fields
         .iter()
         .filter_map(|field| {
             attribute_type(&field.field_type).map(|field_type| SchemaField {
                 name: field.name.clone(),
-                field_type,
+                field_type: field_type.to_string(),
                 // collecta already enforced its own required fields on ingest
                 required: false,
+                other_attributes: Map::new(),
             })
         })
         .chain(measurement_fields)
@@ -549,6 +663,10 @@ fn attribute_type(field_type: &FieldType) -> Option<&'static str> {
         // bytes are downloadable from
         _ => ATTRIBUTE_STRING,
     })
+}
+
+fn takes_values_of(current: &str, wanted: &str) -> bool {
+    current == wanted || (current == ATTRIBUTE_FLOAT && wanted == ATTRIBUTE_INTEGER)
 }
 
 /// One submission as an insert, or `None` when it carries no geometry at all.
@@ -745,17 +863,43 @@ struct DatasetBody<'a> {
     created_by: &'a str,
 }
 
-/// `PUT /api/v1/datasets/{id}/schema`.
-#[derive(Serialize)]
-struct SchemaBody {
+/// `GET` and `PUT /api/v1/datasets/{id}/schema`.
+#[derive(Clone, Serialize, Deserialize)]
+struct DatasetSchema {
     fields: Vec<SchemaField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry_rules: Option<Value>,
 }
 
-#[derive(Serialize)]
+impl DatasetSchema {
+    fn field(&self, name: &str) -> Option<&SchemaField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    fn with(&self, changes: &[SchemaField]) -> Self {
+        let mut changed = self.clone();
+        for change in changes {
+            match changed
+                .fields
+                .iter_mut()
+                .find(|field| field.name == change.name)
+            {
+                Some(field) => field.field_type.clone_from(&change.field_type),
+                None => changed.fields.push(change.clone()),
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct SchemaField {
     name: String,
-    field_type: &'static str,
+    field_type: String,
     required: bool,
+    // a schema put replaces what someone set on the field in ptolemy, such as an alias
+    #[serde(flatten)]
+    other_attributes: Map<String, Value>,
 }
 
 /// `POST /api/v1/datasets/{id}/branches`.

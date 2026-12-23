@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-23: publishing after a form changed updates the Ptolemy dataset's schema. New
+  fields are added, removed ones stay, and a type changes when the published values fit
+  it. The schema was sent only once, so submissions with a changed type were refused on
+  every publish. A type that does not fit is listed under `schema_conflicts` with what
+  to do, and the rest still publishes.
 - 2026-12-23: a publish splits at most 50 refused batches. 500 submissions Ptolemy refused
   cost about 1000 commits on every publish. `not_tried` in the answer counts the ones left
   for the next publish, which splits them first.

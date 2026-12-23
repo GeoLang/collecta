@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use collecta_core::form::{FieldType, Form, FormField};
+use collecta_core::form::{Constraint, ConstraintKind, FieldType, Form, FormField};
 use collecta_core::submission::{FieldValue, GeoPoint, Submission};
 use collecta_server::auth::{TokenResponse, hash_password};
 use collecta_server::store::{FormWriter, Store, UserRecord};
@@ -53,6 +53,8 @@ struct FakeState {
     fail_commits_from: Arc<Mutex<Option<usize>>>,
     /// Answer paths ending in this with a 500.
     fail_path: Arc<Mutex<Option<&'static str>>>,
+    schema_fields: Arc<Mutex<Vec<Value>>>,
+    committed: Arc<Mutex<Vec<Value>>>,
 }
 
 /// A commit holding a feature of this site is refused whole, as ptolemy does
@@ -99,6 +101,24 @@ impl FakePtolemy {
         *self.state.fail_commits_from.lock().unwrap() = commit;
     }
 
+    fn schema_type(&self, name: &str) -> Option<String> {
+        self.state
+            .schema_fields
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|declared| declared["name"] == name)
+            .map(|declared| declared["field_type"].as_str().unwrap().to_string())
+    }
+
+    fn schemas_sent(&self) -> Vec<Value> {
+        self.requests()
+            .iter()
+            .filter(|recorded| recorded.method == "PUT" && recorded.path.ends_with("/schema"))
+            .map(|recorded| recorded.body.clone())
+            .collect()
+    }
+
     fn forget(&self) {
         self.state.requests.lock().unwrap().clear();
     }
@@ -112,6 +132,8 @@ async fn fake_ptolemy() -> FakePtolemy {
         refuse_with: Arc::new(Mutex::new(None)),
         fail_commits_from: Arc::new(Mutex::new(None)),
         fail_path: Arc::new(Mutex::new(None)),
+        schema_fields: Arc::new(Mutex::new(Vec::new())),
+        committed: Arc::new(Mutex::new(Vec::new())),
     };
     let app = Router::new().fallback(serve).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -175,9 +197,36 @@ async fn serve(
             )
                 .into_response();
         }
+        let operations = sent["operations"].as_array().unwrap();
+        if let Some(misfit) = first_misfit(&state.schema_fields.lock().unwrap(), operations) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "error": misfit })),
+            )
+                .into_response();
+        }
+        state
+            .committed
+            .lock()
+            .unwrap()
+            .extend(operations.iter().cloned());
         return created(Uuid::new_v4());
     }
     if path.ends_with("/schema") {
+        let mut schema_fields = state.schema_fields.lock().unwrap();
+        if method == Method::GET {
+            return Json(json!({
+                "dataset_id": state.dataset_id,
+                "fields": *schema_fields,
+                "geometry_rules": { "allowed_types": ["Point"], "bounds": null, "max_vertices": null },
+            }))
+            .into_response();
+        }
+        let sent_fields = sent["fields"].as_array().unwrap();
+        if let Some(misfit) = first_misfit(sent_fields, &state.committed.lock().unwrap()) {
+            return (StatusCode::CONFLICT, Json(json!({ "error": misfit }))).into_response();
+        }
+        schema_fields.clone_from(sent_fields);
         return StatusCode::OK.into_response();
     }
     if path.ends_with("/branches") {
@@ -187,6 +236,28 @@ async fn serve(
         };
     }
     created(state.dataset_id)
+}
+
+fn first_misfit(schema_fields: &[Value], features: &[Value]) -> Option<String> {
+    features.iter().find_map(|feature| {
+        schema_fields.iter().find_map(|declared| {
+            let value = feature["properties"].get(declared["name"].as_str().unwrap())?;
+            let fits = match declared["field_type"].as_str().unwrap() {
+                "string" => value.is_string(),
+                "integer" => value.is_i64(),
+                "float" => value.is_number(),
+                "boolean" => value.is_boolean(),
+                "array" => value.is_array(),
+                other => panic!("no attribute type {other}"),
+            };
+            (!fits && !value.is_null()).then(|| {
+                format!(
+                    "feature {}: type: field {} expected type {}, got {value}",
+                    feature["feature_id"], declared["name"], declared["field_type"]
+                )
+            })
+        })
+    })
 }
 
 fn created(id: Uuid) -> Response {
@@ -698,6 +769,248 @@ fn datasets_created(ptolemy: &FakePtolemy) -> usize {
         .iter()
         .filter(|path| *path == "POST /api/v1/datasets")
         .count()
+}
+
+fn next_version(form: &Form) -> Form {
+    let mut next = form.clone();
+    next.version += 1;
+    next
+}
+
+fn change_type(form: &mut Form, name: &str, field_type: FieldType) {
+    form.fields
+        .iter_mut()
+        .find(|field| field.name == name)
+        .unwrap()
+        .field_type = field_type;
+}
+
+async fn publish_json(harness: &Harness, form: &Form) -> Value {
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    json_body(response).await
+}
+
+#[tokio::test]
+async fn a_new_form_version_updates_the_dataset_schema() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    store_submission(&harness, &filled_submission(&form, "alpha")).await;
+    publish_json(&harness, &form).await;
+    ptolemy.state.schema_fields.lock().unwrap()[0]["alias"] = json!("Site");
+    ptolemy.forget();
+
+    let mut second = next_version(&form);
+    second.fields.retain(|field| field.name != "condition");
+    second.add_field(field("depth", FieldType::Integer));
+    change_type(&mut second, "poles", FieldType::Decimal);
+    store_form(&harness, &second).await;
+    let mut late = filled_submission(&second, "beta");
+    late.values.remove("condition");
+    late.set_value("poles", FieldValue::Decimal(4.5));
+    late.set_value("depth", FieldValue::Integer(7));
+    store_submission(&harness, &late).await;
+
+    let body = publish_json(&harness, &second).await;
+    assert_eq!(body["published"], json!(1), "{body}");
+    assert_eq!(body.get("schema_conflicts"), None);
+    assert_eq!(ptolemy.schema_type("depth").as_deref(), Some("integer"));
+    assert_eq!(ptolemy.schema_type("poles").as_deref(), Some("float"));
+    assert_eq!(ptolemy.schema_type("condition").as_deref(), Some("string"));
+    assert_eq!(
+        ptolemy.schema_type("location_accuracy").as_deref(),
+        Some("float")
+    );
+    let sent = ptolemy.schemas_sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["fields"][0]["alias"], json!("Site"));
+    assert_eq!(sent[0]["geometry_rules"]["allowed_types"], json!(["Point"]));
+
+    ptolemy.forget();
+    publish_json(&harness, &second).await;
+    assert!(ptolemy.requests().is_empty(), "{:?}", ptolemy.paths());
+}
+
+#[tokio::test]
+async fn a_type_the_published_values_do_not_fit_is_answered_as_a_conflict() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    store_submission(&harness, &filled_submission(&form, "alpha")).await;
+    publish_json(&harness, &form).await;
+
+    let mut second = next_version(&form);
+    change_type(&mut second, "poles", FieldType::Text);
+    for name in ["depth", "crew", "weather"] {
+        second.add_field(field(name, FieldType::Integer));
+    }
+    store_form(&harness, &second).await;
+    let old_answers = filled_submission(&form, "beta");
+    let mut new_answers = filled_submission(&second, "gamma");
+    new_answers.set_value("poles", FieldValue::Text("four".to_string()));
+    store_submission(&harness, &old_answers).await;
+    store_submission(&harness, &new_answers).await;
+
+    let first = publish_json(&harness, &second).await;
+    let again = publish_json(&harness, &second).await;
+    assert_eq!(first["published"], json!(1));
+    assert_eq!(
+        first["refused"][0]["submission_id"],
+        json!(new_answers.id),
+        "{first}"
+    );
+    for body in [&first, &again] {
+        let conflicts = body["schema_conflicts"].as_array().unwrap();
+        assert_eq!(conflicts.len(), 1, "{body}");
+        assert_eq!(conflicts[0]["field"], json!("poles"));
+        assert_eq!(conflicts[0]["old_type"], json!("integer"));
+        assert_eq!(conflicts[0]["new_type"], json!("string"));
+        assert!(
+            conflicts[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Add a field with a new name")
+        );
+    }
+    assert_eq!(ptolemy.schema_type("poles").as_deref(), Some("integer"));
+    for name in ["depth", "crew", "weather"] {
+        assert_eq!(ptolemy.schema_type(name).as_deref(), Some("integer"));
+    }
+
+    let mut third = next_version(&second);
+    third.fields.retain(|field| field.name != "poles");
+    third.add_field(field("poles_text", FieldType::Text));
+    store_form(&harness, &third).await;
+    let mut renamed = filled_submission(&third, "delta");
+    renamed.values.remove("poles");
+    renamed.set_value("poles_text", FieldValue::Text("four".to_string()));
+    store_submission(&harness, &renamed).await;
+    let body = publish_json(&harness, &third).await;
+    assert_eq!(body["published"], json!(1), "{body}");
+    assert_eq!(body.get("schema_conflicts"), None);
+}
+
+#[tokio::test]
+async fn a_form_change_the_dataset_already_fits_sends_no_schema() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    store_submission(&harness, &filled_submission(&form, "alpha")).await;
+    publish_json(&harness, &form).await;
+    ptolemy.forget();
+
+    let mut second = next_version(&form);
+    change_type(&mut second, "height", FieldType::Integer);
+    let site_name = &mut second.fields[0];
+    site_name.required = true;
+    site_name.constraints.push(Constraint {
+        kind: ConstraintKind::MaxLength(3),
+        message: "too long".to_string(),
+    });
+    store_form(&harness, &second).await;
+    let mut late = filled_submission(&second, "bay");
+    late.set_value("height", FieldValue::Integer(3));
+    store_submission(&harness, &late).await;
+
+    let body = publish_json(&harness, &second).await;
+    assert_eq!(body["published"], json!(1), "{body}");
+    assert_eq!(body.get("schema_conflicts"), None);
+    assert!(ptolemy.schemas_sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_form_changed_under_the_same_version_updates_the_dataset_schema() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let mut form = inspection_form();
+    store_form(&harness, &form).await;
+    publish_json(&harness, &form).await;
+
+    form.add_field(field("depth", FieldType::Integer));
+    store_form(&harness, &form).await;
+    publish_json(&harness, &form).await;
+    assert_eq!(ptolemy.schema_type("depth").as_deref(), Some("integer"));
+}
+
+#[tokio::test]
+async fn a_publish_that_failed_around_the_new_schema_goes_on() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    publish_json(&harness, &form).await;
+    let mut second = next_version(&form);
+    second.add_field(field("depth", FieldType::Integer));
+    store_form(&harness, &second).await;
+    let mut late = filled_submission(&second, "beta");
+    late.set_value("depth", FieldValue::Integer(7));
+    store_submission(&harness, &late).await;
+
+    for failing_path in ["/schema", "/commit"] {
+        *ptolemy.state.fail_path.lock().unwrap() = Some(failing_path);
+        let response = publish(&harness.app, form.id, &harness.owner_token).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+    *ptolemy.state.fail_path.lock().unwrap() = None;
+
+    let body = publish_json(&harness, &second).await;
+    assert_eq!(body["published"], json!(1), "{body}");
+    assert_eq!(ptolemy.schema_type("depth").as_deref(), Some("integer"));
+}
+
+#[tokio::test]
+async fn a_schema_set_by_a_publish_that_died_is_not_sent_again() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    publish_json(&harness, &form).await;
+    let target = harness
+        .store
+        .publish_target(form.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut second = next_version(&form);
+    second.add_field(field("depth", FieldType::Integer));
+    store_form(&harness, &second).await;
+    publish_json(&harness, &second).await;
+    harness
+        .store
+        .set_publish_target(form.id, target)
+        .await
+        .unwrap();
+    ptolemy.forget();
+
+    store_submission(&harness, &filled_submission(&second, "beta")).await;
+    let body = publish_json(&harness, &second).await;
+    assert_eq!(body["published"], json!(1), "{body}");
+    assert!(ptolemy.schemas_sent().is_empty());
+}
+
+#[tokio::test]
+async fn two_publishes_of_a_new_version_at_once_send_one_schema() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    publish_json(&harness, &form).await;
+    ptolemy.forget();
+    let mut second = next_version(&form);
+    second.add_field(field("depth", FieldType::Integer));
+    store_form(&harness, &second).await;
+    store_submission(&harness, &filled_submission(&second, "beta")).await;
+
+    tokio::join!(
+        publish_json(&harness, &second),
+        publish_json(&harness, &second),
+    );
+    assert_eq!(ptolemy.schemas_sent().len(), 1);
+    assert_eq!(ptolemy.commits().len(), 1);
 }
 
 #[tokio::test]

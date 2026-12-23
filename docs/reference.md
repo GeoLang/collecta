@@ -235,6 +235,33 @@ ids on the form. The dataset's geometry type comes from the form's first `geopoi
 publishes each submission's `device_location` as a point. Every publish after that reuses
 the recorded ids.
 
+The first publish after the form was posted again also updates the dataset's schema:
+
+- A new field is added. A removed field stays, since published features still have its
+  values. A renamed field is a removed one and a new one.
+- A changed type is applied when every published value fits it, such as `integer` to
+  `decimal`. A `decimal` field changed to `integer` stays a float in the dataset, which
+  takes both.
+- `required`, constraints and choices are checked when a submission arrives and are not in
+  the dataset's schema. Changing them changes nothing in Ptolemy.
+- Aliases, domains and geometry rules set on the schema in Ptolemy are kept. A type set
+  there is changed back to the form's when it does not take the form's values.
+- The geometry type is fixed when the dataset is created.
+
+A type the published values do not fit, such as `integer` to `text`, is not applied. The
+other changes are, the submissions that fit are published, and the answer lists the field:
+
+```json
+{"schema_conflicts": [{"field": "poles", "old_type": "integer", "new_type": "string",
+  "message": "'poles' stays integer in the dataset, since what is published there does not fit string. Add a field with a new name to the form for string answers.",
+  "reason": "409 Conflict: ..."}]}
+```
+
+`old_type` and `new_type` are Ptolemy's type names, and `old_type` is absent when the
+schema does not have the field. `reason` is the first line of Ptolemy's answer. The field
+is listed on every publish until the form has no such change. Submissions already
+collected with the new type stay refused.
+
 Each feature is one submission:
 
 - its feature id **is** the submission id, so a feature is traceable back to the row here

@@ -101,6 +101,7 @@ impl FormWriter {
 pub struct PublishTarget {
     pub dataset_id: Uuid,
     pub branch_id: Uuid,
+    pub schema_version: Option<u32>,
 }
 
 pub struct UnpublishedSubmission {
@@ -265,6 +266,8 @@ impl Store {
         self.add_column("ALTER TABLE forms ADD COLUMN ptolemy_dataset_id TEXT")
             .await?;
         self.add_column("ALTER TABLE forms ADD COLUMN ptolemy_branch_id TEXT")
+            .await?;
+        self.add_column("ALTER TABLE forms ADD COLUMN ptolemy_schema_version INTEGER")
             .await
     }
 
@@ -309,7 +312,8 @@ impl Store {
                  version = excluded.version,
                  data = excluded.data,
                  updated_at = excluded.updated_at,
-                 deleted_at = NULL
+                 deleted_at = NULL,
+                 ptolemy_schema_version = NULL
              WHERE ? OR forms.creator_id = ?",
         )
         .bind(form.id.to_string())
@@ -797,7 +801,7 @@ impl Store {
         form_id: Uuid,
     ) -> Result<Option<PublishTarget>, sqlx::Error> {
         let row = sqlx::query(
-            "SELECT ptolemy_dataset_id, ptolemy_branch_id FROM forms
+            "SELECT ptolemy_dataset_id, ptolemy_branch_id, ptolemy_schema_version FROM forms
              WHERE id = ? AND deleted_at IS NULL",
         )
         .bind(form_id.to_string())
@@ -814,6 +818,7 @@ impl Store {
             .map(|(dataset_id, branch_id)| PublishTarget {
                 dataset_id,
                 branch_id,
+                schema_version: row.get("ptolemy_schema_version"),
             }))
     }
 
@@ -846,12 +851,17 @@ impl Store {
         form_id: Uuid,
         target: PublishTarget,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE forms SET ptolemy_dataset_id = ?, ptolemy_branch_id = ? WHERE id = ?")
-            .bind(target.dataset_id.to_string())
-            .bind(target.branch_id.to_string())
-            .bind(form_id.to_string())
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE forms SET ptolemy_dataset_id = ?, ptolemy_branch_id = ?,
+                 ptolemy_schema_version = ?
+             WHERE id = ?",
+        )
+        .bind(target.dataset_id.to_string())
+        .bind(target.branch_id.to_string())
+        .bind(target.schema_version)
+        .bind(form_id.to_string())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
