@@ -214,6 +214,12 @@ longer fit the dataset's schema or one over 2 MB, do not stop the others. They a
 under `refused` with a `submission_id` and a `reason`, and the next publish sends them
 again. The field is absent when there are none.
 
+A batch Ptolemy refuses is split in halves until each submission it refuses is alone. One
+publish makes at most 50 splits, which is 100 commits on top of one per batch.
+`not_tried` counts the submissions in the refused batches that were left unsplit. They
+stay unpublished, and the next publish splits them before the ones already refused alone.
+The field is absent when there are none.
+
 The caller's own bearer token is forwarded to Ptolemy, so collecta stores no credential
 there and can publish only what the caller could have written by hand. This needs
 `COLLECTA_JWT_SECRET` to be the secret Ptolemy validates with, which is what the platform
@@ -457,8 +463,8 @@ leaves the file as it was.
 ## Persistence
 
 Server state is stored in SQLite (`forms`, `submissions`, `users`,
-`attachments`, `form_grants`, `published_submissions` tables), so forms and submissions
-survive restarts.
+`attachments`, `form_grants`, `published_submissions`, `refused_submissions` tables),
+so forms and submissions survive restarts.
 Attachment bytes live on disk under the data directory, and the table holds their
 metadata and paths. A deleted form keeps its `forms` row with `deleted_at` set, both the
 tombstone and what hides it from every read path.

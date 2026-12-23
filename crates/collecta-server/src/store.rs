@@ -103,6 +103,11 @@ pub struct PublishTarget {
     pub branch_id: Uuid,
 }
 
+pub struct UnpublishedSubmission {
+    pub submission: Submission,
+    pub was_refused: bool,
+}
+
 /// A stored user. Internal to the server: carries the password hash and is
 /// never serialized into responses.
 #[derive(Debug, Clone)]
@@ -190,6 +195,11 @@ impl Store {
             )",
             "CREATE INDEX IF NOT EXISTS published_submissions_form
                 ON published_submissions (form_id)",
+            "CREATE TABLE IF NOT EXISTS refused_submissions (
+                submission_id TEXT PRIMARY KEY,
+                form_id TEXT NOT NULL,
+                refused_at TEXT NOT NULL
+            )",
         ] {
             sqlx::query(ddl).execute(&self.pool).await?;
         }
@@ -443,6 +453,7 @@ impl Store {
             "DELETE FROM form_grants WHERE form_id = ?",
             "DELETE FROM form_versions WHERE form_id = ?",
             "DELETE FROM published_submissions WHERE form_id = ?",
+            "DELETE FROM refused_submissions WHERE form_id = ?",
         ] {
             sqlx::query(statement)
                 .bind(&form_id)
@@ -487,6 +498,7 @@ impl Store {
         for statement in [
             "DELETE FROM attachments WHERE submission_id = ?",
             "DELETE FROM published_submissions WHERE submission_id = ?",
+            "DELETE FROM refused_submissions WHERE submission_id = ?",
         ] {
             sqlx::query(statement)
                 .bind(&submission_id)
@@ -843,21 +855,46 @@ impl Store {
         Ok(())
     }
 
-    /// The form's submissions no publish has recorded yet, oldest first.
+    /// The form's submissions no publish has recorded yet: the ones Ptolemy
+    /// refused, latest refusal first, then the others, oldest first.
     pub async fn unpublished_submissions(
         &self,
         form_id: Uuid,
-    ) -> Result<Vec<Submission>, sqlx::Error> {
+    ) -> Result<Vec<UnpublishedSubmission>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT s.data FROM submissions s
+            "SELECT s.data, r.refused_at IS NOT NULL AS was_refused FROM submissions s
              LEFT JOIN published_submissions p ON p.submission_id = s.id
+             LEFT JOIN refused_submissions r ON r.submission_id = s.id
              WHERE s.form_id = ? AND p.submission_id IS NULL
-             ORDER BY s.rowid",
+             ORDER BY was_refused DESC, r.refused_at DESC, s.rowid",
         )
         .bind(form_id.to_string())
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.iter().map(row_json).collect())
+        Ok(rows
+            .iter()
+            .map(|row| UnpublishedSubmission {
+                submission: row_json(row),
+                was_refused: row.get("was_refused"),
+            })
+            .collect())
+    }
+
+    pub async fn record_refused(
+        &self,
+        form_id: Uuid,
+        submission_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO refused_submissions
+             (submission_id, form_id, refused_at) VALUES (?, ?, ?)",
+        )
+        .bind(submission_id.to_string())
+        .bind(form_id.to_string())
+        .bind(timestamp_now())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Mark submissions published. Recording one twice is a no-op, so a rerun

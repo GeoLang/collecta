@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- 2026-12-23: a publish splits at most 50 refused batches. 500 submissions Ptolemy refused
+  cost about 1000 commits on every publish. `not_tried` in the answer counts the ones left
+  for the next publish, which splits them first.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

@@ -9,9 +9,11 @@
 //! published as soon as ptolemy accepts it: a run that dies half way leaves the
 //! accepted batches recorded, so the next one sends only the rest. A batch
 //! whose content ptolemy refuses is split until the submissions it refuses are
-//! alone, and those are answered by id with the reason.
+//! alone, and those are answered by id with the reason. One publish makes a
+//! limited number of splits and counts the submissions it did not get to.
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +30,7 @@ use collecta_core::rfc3339::to_string_with_utc_offset;
 use collecta_core::submission::{FieldValue, GeoPoint, Submission};
 
 use crate::auth::Caller;
-use crate::store::PublishTarget;
+use crate::store::{PublishTarget, UnpublishedSubmission};
 use crate::{ApiError, AppState, require_owner};
 
 /// Environment variable holding the root ptolemy is served at.
@@ -45,6 +47,9 @@ const DATASET_SRID: i32 = 4326;
 
 /// How many features go in one commit.
 const PUBLISH_BATCH_SIZE: usize = 500;
+
+/// How many refused batches one publish splits. A split costs two commits.
+const MAX_SPLITS_PER_PUBLISH: usize = 50;
 
 // ptolemy's commit route has axum's default body limit of 2 MiB, less room for the message and author.
 const MAX_BATCH_BYTES: usize = 2 * 1024 * 1024 - 64 * 1024;
@@ -150,9 +155,14 @@ pub async fn publish(
     let submissions = state.store.unpublished_submissions(form_id).await?;
     let mut batches: Vec<Vec<InsertOperation>> = Vec::new();
     let mut batch_bytes = 0;
+    let mut batch_was_refused = false;
     let mut skipped = 0;
     let mut refused = Vec::new();
-    for submission in &submissions {
+    for UnpublishedSubmission {
+        submission,
+        was_refused,
+    } in &submissions
+    {
         let Some(operation) = insert_operation(&form, submission, state.base_url.as_deref()) else {
             skipped += 1;
             continue;
@@ -172,11 +182,14 @@ pub async fn publish(
             continue;
         }
         let needs_a_batch = batches.last().is_none_or(|batch| {
-            batch.len() == PUBLISH_BATCH_SIZE || batch_bytes + operation_bytes > MAX_BATCH_BYTES
+            batch.len() == PUBLISH_BATCH_SIZE
+                || batch_bytes + operation_bytes > MAX_BATCH_BYTES
+                || batch_was_refused != *was_refused
         });
         if needs_a_batch {
             batches.push(Vec::new());
             batch_bytes = 0;
+            batch_was_refused = *was_refused;
         }
         batch_bytes += operation_bytes;
         batches
@@ -186,31 +199,44 @@ pub async fn publish(
     }
 
     let mut published = 0;
-    let mut pending: Vec<&[InsertOperation]> = batches.iter().rev().map(Vec::as_slice).collect();
-    while let Some(batch) = pending.pop() {
-        let commit = ptolemy
-            .commit(
-                target.branch_id,
-                &commit_message(&form.title, batch.len()),
-                &author,
-                batch,
-            )
-            .await?;
-        match (commit, batch) {
-            (Commit::Accepted, _) => {
-                let ids: Vec<Uuid> = batch.iter().map(|operation| operation.feature_id).collect();
-                state.store.record_published(form_id, &ids).await?;
-                published += batch.len();
-            }
-            (Commit::Refused(reason), [operation]) => refused.push(RefusedSubmission {
-                submission_id: operation.feature_id,
-                reason,
-            }),
-            (Commit::Refused(_), _) => {
-                let (first, second) = batch.split_at(batch.len() / 2);
-                pending.extend([second, first]);
+    let mut to_send: Vec<&[InsertOperation]> = batches.iter().map(Vec::as_slice).collect();
+    let mut to_split: Vec<&[InsertOperation]> = Vec::new();
+    let mut splits = 0;
+    loop {
+        for batch in to_send {
+            let commit = ptolemy
+                .commit(
+                    target.branch_id,
+                    &commit_message(&form.title, batch.len()),
+                    &author,
+                    batch,
+                )
+                .await?;
+            match (commit, batch) {
+                (Commit::Accepted, _) => {
+                    let ids: Vec<Uuid> =
+                        batch.iter().map(|operation| operation.feature_id).collect();
+                    state.store.record_published(form_id, &ids).await?;
+                    published += batch.len();
+                }
+                (Commit::Refused(reason), [operation]) => {
+                    let submission_id = operation.feature_id;
+                    state.store.record_refused(form_id, submission_id).await?;
+                    refused.push(RefusedSubmission {
+                        submission_id,
+                        reason,
+                    });
+                }
+                (Commit::Refused(_), _) => to_split.push(batch),
             }
         }
+        if splits == MAX_SPLITS_PER_PUBLISH {
+            break;
+        }
+        let Some(batch) = to_split.pop() else { break };
+        splits += 1;
+        let (first, second) = batch.split_at(batch.len() / 2);
+        to_send = vec![first, second];
     }
 
     Ok(Json(PublishResponse {
@@ -219,6 +245,7 @@ pub async fn publish(
         published,
         skipped,
         refused,
+        not_tried: NonZeroUsize::new(to_split.iter().map(|batch| batch.len()).sum()),
         total_published: state.store.published_count(form_id).await?,
     }))
 }
@@ -231,6 +258,8 @@ pub struct PublishResponse {
     skipped: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     refused: Vec<RefusedSubmission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_tried: Option<NonZeroUsize>,
     total_published: usize,
 }
 

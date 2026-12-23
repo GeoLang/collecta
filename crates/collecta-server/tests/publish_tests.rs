@@ -577,6 +577,55 @@ async fn a_submission_ptolemy_refuses_is_named_and_the_rest_publish() {
 }
 
 #[tokio::test]
+async fn a_batch_refused_throughout_costs_a_bounded_number_of_commits() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    for _ in 0..PUBLISH_BATCH_SIZE {
+        store_submission(&harness, &filled_submission(&form, REFUSED_SITE)).await;
+    }
+    let late = filled_submission(&form, "alpha");
+    store_submission(&harness, &late).await;
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = json_body(response).await;
+    let commits = ptolemy.commits().len();
+    assert!(commits <= 102, "one publish sent {commits} commits");
+    assert_eq!(
+        body["published"],
+        json!(1),
+        "the batch after it was held back"
+    );
+    let refused = body["refused"].as_array().unwrap().len();
+    let not_tried = body["not_tried"].as_u64().unwrap() as usize;
+    assert!(refused > 0, "no refused submission is named");
+    assert_eq!(refused + not_tried, PUBLISH_BATCH_SIZE);
+}
+
+#[tokio::test]
+async fn publishing_again_reaches_the_submissions_not_tried_before() {
+    let ptolemy = fake_ptolemy().await;
+    let harness = harness(Some(ptolemy.base_url.clone())).await;
+    let form = inspection_form();
+    store_form(&harness, &form).await;
+    store_submission(&harness, &filled_submission(&form, "alpha")).await;
+    for _ in 0..80 {
+        store_submission(&harness, &filled_submission(&form, REFUSED_SITE)).await;
+    }
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    let first: Value = json_body(response).await;
+    assert_eq!(first["published"], json!(0));
+    assert!(first["not_tried"].as_u64().unwrap() > 0);
+
+    let response = publish(&harness.app, form.id, &harness.owner_token).await;
+    let second: Value = json_body(response).await;
+    assert_eq!(second["published"], json!(1), "{second}");
+}
+
+#[tokio::test]
 async fn a_batch_stays_under_the_body_limit_of_ptolemy() {
     const AXUM_DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
     let ptolemy = fake_ptolemy().await;
