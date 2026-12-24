@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Fixed
 - 2026-12-23: publishing after a form changed updates the Ptolemy dataset's schema. New
   fields are added, removed ones stay, and a type changes when the published values fit
