@@ -21,7 +21,7 @@ jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_r
 argon2 = "0.6"
 # openrosa: xml read/write, basic-auth decode, protocol-mandated form hash.
 # base64 version matches what jsonwebtoken already locks.
-quick-xml = "0.42"
+quick-xml = "0.43"
 base64 = "0.23"
 md-5 = "0.11"
 sha2 = "0.10"
